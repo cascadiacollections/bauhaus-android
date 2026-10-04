@@ -72,7 +72,7 @@ object WallpaperNotifier {
             .setOngoing(true)
 
         if (Build.VERSION.SDK_INT >= SDK_LIVE_UPDATES) {
-            builder.setStyle(Notification.ProgressStyle().setProgressIndeterminate(true))
+            builder.style = Notification.ProgressStyle().setProgressIndeterminate(true)
             // Promotion landed a minor release after ProgressStyle, so it needs
             // its own, finer-grained check against the full version code.
             if (Build.VERSION.SDK_INT_FULL >= SDK_FULL_PROMOTED_ONGOING) {
