@@ -1,28 +1,29 @@
 package com.cascadiacollections.bauhaus.ui
 
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.longClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import assertk.assertThat
+import assertk.assertions.isEqualTo
+import assertk.assertions.isFalse
+import assertk.assertions.isNotNull
+import assertk.assertions.isTrue
 import com.cascadiacollections.bauhaus.R
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
 import com.cascadiacollections.bauhaus.data.WallpaperTarget
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -31,7 +32,7 @@ private val TEST_METADATA = ArtworkMetadata(
     title = "Composition VIII",
     artist = "Wassily Kandinsky",
     source = "Guggenheim Museum",
-    date = "1923-07-01",
+    date = "1923-07-01"
 )
 
 @RunWith(AndroidJUnit4::class)
@@ -50,7 +51,7 @@ class SettingsScreenTest {
             WallpaperTarget.HOME -> R.string.wallpaper_target_home
             WallpaperTarget.LOCK -> R.string.wallpaper_target_lock
             WallpaperTarget.BOTH -> R.string.wallpaper_target_both
-        },
+        }
     )
 
     @Test
@@ -63,7 +64,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -82,7 +83,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -103,13 +104,13 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
         composeTestRule.onNodeWithText(targetLabel(WallpaperTarget.LOCK)).performClick()
 
-        assertEquals(WallpaperTarget.LOCK, capturedTarget)
+        assertThat(capturedTarget).isEqualTo(WallpaperTarget.LOCK)
     }
 
     @Test
@@ -122,7 +123,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -141,15 +142,18 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
         composeTestRule.onNodeWithTag(SettingsScreenTestTags.DAILY_UPDATES_SWITCH).assertIsOn()
         composeTestRule.onNodeWithTag(SettingsScreenTestTags.DAILY_UPDATES_SWITCH).performClick()
 
-        assertNotNull("onSchedulingToggle callback should have been invoked", capturedEnabled)
-        assertFalse("Callback should be called with false when toggling off", capturedEnabled!!)
+        assertThat(capturedEnabled, name = "onSchedulingToggle callback should have been invoked").isNotNull()
+        assertThat(
+            capturedEnabled,
+            name = "Callback should be called with false when toggling off"
+        ).isNotNull().isFalse()
     }
 
     @Test
@@ -162,7 +166,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -182,14 +186,14 @@ class SettingsScreenTest {
                 onSetWallpaperNow = { callbackInvoked = true },
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
         composeTestRule.onNodeWithText(getString(R.string.set_now)).assertIsDisplayed()
         composeTestRule.onNodeWithTag(SettingsScreenTestTags.SET_NOW_BUTTON).performClick()
 
-        assertTrue("onSetWallpaperNow callback should be invoked on button click", callbackInvoked)
+        assertThat(callbackInvoked, name = "onSetWallpaperNow callback should be invoked on button click").isTrue()
     }
 
     @Test
@@ -204,13 +208,13 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = { callbackInvoked = true },
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
         composeTestRule.onNodeWithTag(SettingsScreenTestTags.SAVE_IMAGE_BUTTON).performClick()
 
-        assertTrue("onSaveImage callback should be invoked on button click", callbackInvoked)
+        assertThat(callbackInvoked, name = "onSaveImage callback should be invoked on button click").isTrue()
     }
 
     @Test
@@ -223,7 +227,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -241,7 +245,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -261,7 +265,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -281,7 +285,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -303,7 +307,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -324,7 +328,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = { callbackInvoked = true },
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -332,7 +336,7 @@ class SettingsScreenTest {
             .onNodeWithTag(SettingsScreenTestTags.ARTWORK_PREVIEW)
             .performTouchInput { longClick() }
 
-        assertTrue("onSaveImage callback should be invoked on long press", callbackInvoked)
+        assertThat(callbackInvoked, name = "onSaveImage callback should be invoked on long press").isTrue()
     }
 
     @Test
@@ -348,13 +352,13 @@ class SettingsScreenTest {
                 onSaveImage = {},
                 onFavoriteToggle = { callbackInvoked = true },
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
         composeTestRule.onNodeWithTag(SettingsScreenTestTags.FAVORITE_BUTTON).performClick()
 
-        assertTrue("onFavoriteToggle callback should be invoked on tap", callbackInvoked)
+        assertThat(callbackInvoked, name = "onFavoriteToggle callback should be invoked on tap").isTrue()
     }
 
     @Test
@@ -367,7 +371,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -384,7 +388,7 @@ class SettingsScreenTest {
         var callbackInvoked = false
         val stateWithFavorites = defaultState.copy(
             isFavorite = true,
-            favoriteDates = setOf(defaultState.visibleDate),
+            favoriteDates = setOf(defaultState.visibleDate)
         )
 
         composeTestRule.setContent {
@@ -396,13 +400,13 @@ class SettingsScreenTest {
                 onSaveImage = {},
                 onFavoritesFilterToggle = { callbackInvoked = true },
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
         composeTestRule.onNodeWithTag(SettingsScreenTestTags.FAVORITES_FILTER_CHIP).performClick()
 
-        assertTrue("onFavoritesFilterToggle should be invoked on chip tap", callbackInvoked)
+        assertThat(callbackInvoked, name = "onFavoritesFilterToggle should be invoked on chip tap").isTrue()
     }
 
     @Test
@@ -415,7 +419,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 
@@ -434,7 +438,7 @@ class SettingsScreenTest {
                 onSetWallpaperNow = {},
                 onSaveImage = {},
                 onArchivePageSelected = {},
-                onRefresh = {},
+                onRefresh = {}
             )
         }
 

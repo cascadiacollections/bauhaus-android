@@ -99,7 +99,7 @@ android {
                     "--add-opens=java.base/java.text=ALL-UNNAMED",
                     "--add-opens=java.base/jdk.internal.access=ALL-UNNAMED",
                     "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
-                    "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",
+                    "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED"
                 )
             }
         }
@@ -124,8 +124,13 @@ android {
             "NewerVersionAvailable",
             "ObsoleteSdkInt",
             "GradleDependency",
-            "AndroidGradlePluginVersion",
+            "AndroidGradlePluginVersion"
         )
+        // Off-by-default checks worth having.
+        enable += setOf("StopShip", "WrongThreadInterprocedural", "UnusedIds", "ComposeM2Api")
+        checkReleaseBuilds = true
+        // SARIF feeds GitHub code scanning (see .github/workflows/build.yml).
+        sarifReport = true
     }
 
     packaging {
@@ -172,7 +177,7 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
         compilerOptions.freeCompilerArgs.addAll(
             "-Xno-call-assertions",
             "-Xno-param-assertions",
-            "-Xno-receiver-assertions",
+            "-Xno-receiver-assertions"
         )
     }
 }
@@ -183,6 +188,13 @@ composeCompiler {
 }
 
 dependencies {
+    // Patched minimums for transitive app dependencies; Gradle can still select newer versions.
+    constraints {
+        implementation(libs.guava.security)
+        implementation(libs.wire.runtime.security)
+        implementation(libs.wire.runtime.jvm.security)
+    }
+    lintChecks(libs.compose.lint.checks)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
@@ -229,10 +241,12 @@ dependencies {
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
+    testImplementation(libs.assertk)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
+    androidTestImplementation(libs.assertk)
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
@@ -256,17 +270,20 @@ tasks.register<JacocoReport>("jacocoTestReport") {
         csv.required.set(false)
     }
 
-    val kotlinClasses = fileTree("${layout.buildDirectory.get()}/intermediates/built_in_kotlinc/fossDebug/compileFossDebugKotlin/classes") {
+    val kotlinClasses = fileTree(
+        "${layout.buildDirectory.get()}/intermediates/built_in_kotlinc/fossDebug/compileFossDebugKotlin/classes"
+    ) {
         exclude(
-            "**/R.class", "**/R$*.class",
+            "**/R.class",
+            "**/R$*.class",
             "**/BuildConfig.class",
             "**/ui/theme/**",
-            "**/*Preview*.class",
+            "**/*Preview*.class"
         )
     }
 
     classDirectories.setFrom(kotlinClasses)
-    sourceDirectories.setFrom("${projectDir}/src/main/java")
+    sourceDirectories.setFrom("$projectDir/src/main/java")
     executionData.setFrom(
         fileTree(layout.buildDirectory) { include("jacoco/testFossDebugUnitTest.exec") }
     )

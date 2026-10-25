@@ -1,6 +1,7 @@
 package com.cascadiacollections.bauhaus
 
 import android.app.Application
+import android.os.StrictMode
 import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -8,12 +9,12 @@ import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import com.cascadiacollections.bauhaus.data.serviceToday
 import com.cascadiacollections.bauhaus.worker.WallpaperWorker
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Application entry point. Responsible for:
@@ -30,7 +31,11 @@ import kotlin.coroutines.cancellation.CancellationException
  * 4. **Startup prefetch** — opportunistically fetches today's image once per day
  *    to warm HTTP cache before UI render.
  */
-class BauhausApplication : Application(), AppContainerProvider, SingletonImageLoader.Factory, Configuration.Provider {
+class BauhausApplication :
+    Application(),
+    AppContainerProvider,
+    SingletonImageLoader.Factory,
+    Configuration.Provider {
 
     companion object {
         private const val TAG = "BauhausApplication"
@@ -53,7 +58,7 @@ class BauhausApplication : Application(), AppContainerProvider, SingletonImageLo
                     Boolean::class.javaPrimitiveType,
                     Boolean::class.javaPrimitiveType,
                     Long::class.javaPrimitiveType,
-                    Boolean::class.javaPrimitiveType,
+                    Boolean::class.javaPrimitiveType
                 )
                 val customConfig = copyMethod.invoke(
                     config,
@@ -62,10 +67,32 @@ class BauhausApplication : Application(), AppContainerProvider, SingletonImageLo
                     false,
                     true,
                     5_000L,
-                    true,
+                    true
                 )
                 watcherClass.getMethod("setConfig", configClass).invoke(null, customConfig)
             }
+            StrictMode.setThreadPolicy(
+                StrictMode.ThreadPolicy.Builder()
+                    .detectAll()
+                    .penaltyLog()
+                    .build()
+            )
+            StrictMode.setVmPolicy(
+                StrictMode.VmPolicy.Builder()
+                    .detectLeakedSqlLiteObjects()
+                    .detectLeakedClosableObjects()
+                    .detectLeakedRegistrationObjects()
+                    .detectActivityLeaks()
+                    .detectFileUriExposure()
+                    .detectCleartextNetwork()
+                    .detectContentUriWithoutPermission()
+                    .detectImplicitDirectBoot()
+                    .detectIncorrectContextUse()
+                    .detectUnsafeIntentLaunch()
+                    // Not detectAll(): untagged sockets fire on every OkHttp request.
+                    .penaltyLog()
+                    .build()
+            )
         }
         container = AppContainer(this)
         CrashReporter.init(this)
@@ -89,24 +116,23 @@ class BauhausApplication : Application(), AppContainerProvider, SingletonImageLo
      * - AVIF/WebP format negotiation works via the `Accept` header interceptor
      * - OkHttp disk cache is shared (5-min TTL for `/api/today`)
      * - Memory cache uses Coil's default (25 % of heap — plenty for one image)
- *
- * Hardware bitmaps are left enabled: nothing reads pixels back out of a Coil
- * result. The wallpaper path decodes its own software bitmap in
- * [BauhausApi][com.cascadiacollections.bauhaus.data.BauhausApi], and saving to
- * the gallery writes the original bytes without decoding at all.
+     *
+     * Hardware bitmaps are left enabled: nothing reads pixels back out of a Coil
+     * result. The wallpaper path decodes its own software bitmap in
+     * [BauhausApi][com.cascadiacollections.bauhaus.data.BauhausApi], and saving to
+     * the gallery writes the original bytes without decoding at all.
      */
-    override fun newImageLoader(context: coil3.PlatformContext): ImageLoader =
-        ImageLoader.Builder(context)
-            .components {
-                add(
-                    OkHttpNetworkFetcherFactory(
-                        callFactory = { container.okHttpClient },
-                    ),
+    override fun newImageLoader(context: coil3.PlatformContext): ImageLoader = ImageLoader.Builder(context)
+        .components {
+            add(
+                OkHttpNetworkFetcherFactory(
+                    callFactory = { container.okHttpClient }
                 )
-            }
-            .diskCachePolicy(CachePolicy.ENABLED)
-            .memoryCachePolicy(CachePolicy.ENABLED)
-            .build()
+            )
+        }
+        .diskCachePolicy(CachePolicy.ENABLED)
+        .memoryCachePolicy(CachePolicy.ENABLED)
+        .build()
 
     // -- WorkManager --
 
@@ -144,8 +170,14 @@ class BauhausApplication : Application(), AppContainerProvider, SingletonImageLo
     }
 
     /**
-     * Opportunistically warms the `/api/today` cache once per day so the first
-     * foreground render can hit local cache on the happy path.
+     * Opportunistically warms the HTTP cache with the newest artwork once per day
+     * so the first foreground render can hit local cache on the happy path.
+     *
+     * Warms the URL the preview will actually load: the newest page requests
+     * `/api/<date>` once `/api/today.json` has named the day (see
+     * `archiveImageRequest` in `SettingsScreen`), so that is what is fetched here.
+     * The metadata request is the one the screen makes on startup anyway, and is
+     * served from cache when it does.
      *
      * Skips when the wallpaper was already set today (image already cached) or
      * when prefetch already ran today.
@@ -159,12 +191,13 @@ class BauhausApplication : Application(), AppContainerProvider, SingletonImageLo
             if (lastUpdated == today) return@launch
             if (settings.getLastPrefetchedDate() == today) return@launch
             try {
-                api.fetchTodayImageRaw()
+                val published = api.fetchTodayMetadata().publishedDate
+                if (published != null) api.fetchImageRawForDate(published) else api.fetchTodayImageRaw()
                 settings.setLastPrefetchedDate(today)
                 AppLogger.info(
                     TAG,
                     AppLogger.Event("startup_prefetch_success", mapOf("date" to today)),
-                    "Prefetched today's image into cache",
+                    "Prefetched today's image into cache"
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -174,7 +207,7 @@ class BauhausApplication : Application(), AppContainerProvider, SingletonImageLo
                 AppLogger.warn(
                     TAG,
                     AppLogger.Event("startup_prefetch_failure", mapOf("date" to today)),
-                    "Failed to prefetch today's image: ${e.message}",
+                    "Failed to prefetch today's image: ${e.message}"
                 )
             }
         }
