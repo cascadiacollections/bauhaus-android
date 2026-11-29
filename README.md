@@ -38,7 +38,7 @@ sets it as your wallpaper.
 | Min SDK | 35 (Android 15) |
 | compileSdk / targetSdk | 37 |
 | JDK | 21 (Temurin — pinned in `.mise.toml`) |
-| Android SDK | `platforms;android-37.0`, `build-tools;37.0.0` |
+| Android SDK | `platforms;android-37.1`, `build-tools;37.0.0` |
 
 Authoritative versions live in [`gradle/libs.versions.toml`](gradle/libs.versions.toml);
 this table is a summary, so prefer the catalog if they ever disagree.
