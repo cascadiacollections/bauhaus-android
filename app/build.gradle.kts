@@ -24,7 +24,11 @@ val applicationIdSuffixOverride = providers.gradleProperty("bauhaus.applicationI
 
 android {
     namespace = "com.cascadiacollections.bauhaus"
-    compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdk {
+        version = release(libs.versions.compileSdk.get().toInt()) {
+            minorApiLevel = libs.versions.compileSdkMinor.get().toInt()
+        }
+    }
 
     signingConfigs {
         create("release") {

@@ -24,7 +24,7 @@ Builds:
     rm:
       - app/src/full
     prebuild:
-      - sdkmanager "platforms;android-37.0" "build-tools;37.0.0"
+      - sdkmanager "platforms;android-37.1" "build-tools;37.0.0"
       - sed -i -e '/foojay/d' ../settings.gradle.kts
       - sed -i -e '/vendor.set(JvmVendorSpec.ADOPTIUM)/d' ../build.gradle.kts
       - sed -i -e '/libs\.plugins\.google\.services/d' -e '/libs\.plugins\.firebase\.crashlytics/d'

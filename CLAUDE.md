@@ -172,7 +172,7 @@ reach the `lastUpdated` stamp that follows.
 ## Environment
 
 Requires JDK 21 (pinned in `.mise.toml`) and an Android SDK with
-`platforms;android-37.0` and `build-tools;37.0.0`. Point Gradle at it via
+`platforms;android-37.1` and `build-tools;37.0.0`. Point Gradle at it via
 `ANDROID_HOME` or `local.properties` (`sdk.dir=…`).
 
 There is no way to build this project without a network-reachable Android SDK and

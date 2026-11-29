@@ -8,6 +8,8 @@ macrobenchmark = "1.5.0"
 profileinstaller = "1.4.1"
 uiautomator = "2.4.1"
 compileSdk = "37"
+# Compose 1.13 (compose-bom 2026.11.01) requires compileSdk 37.1 or later.
+compileSdkMinor = "1"
 minSdk = "35"
 targetSdk = "37"
 coreKtx = "1.19.1"
