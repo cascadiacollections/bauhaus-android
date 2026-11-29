@@ -13,8 +13,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -307,7 +305,7 @@ private fun BauhausTopBar(isSavingImage: Boolean, onShareClick: () -> Unit, onSa
                 }
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Share,
+                    painter = painterResource(R.drawable.ic_share),
                     contentDescription = stringResource(R.string.share_artwork)
                 )
             }

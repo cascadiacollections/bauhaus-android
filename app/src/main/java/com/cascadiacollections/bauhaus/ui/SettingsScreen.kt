@@ -20,9 +20,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -62,6 +59,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -628,7 +626,7 @@ private fun FavoritesBar(
             label = { Text(stringResource(R.string.favorites_only)) },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Filled.Favorite,
+                    painter = painterResource(R.drawable.ic_favorite_filled),
                     contentDescription = null,
                     modifier = Modifier.size(18.dp)
                 )
@@ -641,7 +639,9 @@ private fun FavoritesBar(
             modifier = Modifier.semantics { testTag = SettingsScreenTestTags.FAVORITE_BUTTON }
         ) {
             Icon(
-                imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                painter = painterResource(
+                    if (isFavorite) R.drawable.ic_favorite_filled else R.drawable.ic_favorite_outlined
+                ),
                 contentDescription = stringResource(
                     if (isFavorite) R.string.unfavorite_artwork else R.string.favorite_artwork
                 ),
