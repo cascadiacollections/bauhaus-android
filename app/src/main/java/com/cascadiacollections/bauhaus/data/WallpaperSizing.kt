@@ -24,17 +24,18 @@ fun wallpaperTargetSize(context: Context): Size {
     val wallpaperManager = WallpaperManager.getInstance(context)
     val desiredWidth = wallpaperManager.desiredMinimumWidth
     val desiredHeight = wallpaperManager.desiredMinimumHeight
-    if (desiredWidth > 0 && desiredHeight > 0) {
-        return Size(desiredWidth, desiredHeight)
+    return if (desiredWidth > 0 && desiredHeight > 0) {
+        Size(desiredWidth, desiredHeight)
+    } else {
+        val bounds = context.getSystemService(WindowManager::class.java)
+            ?.maximumWindowMetrics
+            ?.bounds
+            ?.takeUnless { it.isEmpty }
+        if (bounds != null) {
+            Size(bounds.width(), bounds.height())
+        } else {
+            val metrics = context.resources.displayMetrics
+            Size(metrics.widthPixels, metrics.heightPixels)
+        }
     }
-
-    val bounds = context.getSystemService(WindowManager::class.java)
-        ?.maximumWindowMetrics
-        ?.bounds
-    if (bounds != null && !bounds.isEmpty) {
-        return Size(bounds.width(), bounds.height())
-    }
-
-    val metrics = context.resources.displayMetrics
-    return Size(metrics.widthPixels, metrics.heightPixels)
 }

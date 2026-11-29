@@ -49,16 +49,6 @@ object WallpaperNotifier {
     /** In-progress and outcome notifications replace each other, so they share an id. */
     private const val NOTIFICATION_ID = 1
 
-    /** `Build.VERSION_CODES.BAKLAVA`, which the compile SDK does not name. */
-    private const val SDK_LIVE_UPDATES = 36
-
-    /**
-     * `Build.VERSION_CODES_FULL.BAKLAVA_1` — Android 16 QPR1, where promoted
-     * ongoing notifications arrived. Full version codes are `major * 100_000 +
-     * minor`, and the platform does not name this one either.
-     */
-    private const val SDK_FULL_PROMOTED_ONGOING = 3_600_001
-
     /**
      * Posts an ongoing, indeterminate "updating" notification.
      *
@@ -71,11 +61,11 @@ object WallpaperNotifier {
             .setContentTitle(context.getString(R.string.notification_updating_title))
             .setOngoing(true)
 
-        if (Build.VERSION.SDK_INT >= SDK_LIVE_UPDATES) {
-            builder.setStyle(Notification.ProgressStyle().setProgressIndeterminate(true))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            builder.setStyle(Notification.ProgressStyle().apply { isProgressIndeterminate = true })
             // Promotion landed a minor release after ProgressStyle, so it needs
             // its own, finer-grained check against the full version code.
-            if (Build.VERSION.SDK_INT_FULL >= SDK_FULL_PROMOTED_ONGOING) {
+            if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) {
                 builder.setRequestPromotedOngoing(true)
             }
         } else {

@@ -1,7 +1,6 @@
 package com.cascadiacollections.bauhaus.ui
 
 import android.content.Context
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -16,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
@@ -28,7 +28,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +41,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,6 +68,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -145,7 +146,7 @@ internal fun archiveImageRequest(
     latestDateStatus: LatestDateStatus,
     imageRevision: Int
 ): ArchiveImageRequest? = when {
-    date != latestDate || latestDateStatus == LatestDateStatus.CONFIRMED -> BauhausApi.imagePath(date).let { path ->
+    (date != latestDate) || (latestDateStatus == LatestDateStatus.CONFIRMED) -> BauhausApi.imagePath(date).let { path ->
         // Keyed by the URL itself. The old `<date>-<revision>` keys are never read
         // again: entries written under them by earlier builds may hold the wrong
         // day's image, and Coil would serve those forever.
@@ -169,13 +170,14 @@ internal fun neighborPrefetchRequests(
     imageRevision: Int
 ): List<ArchiveImageRequest> {
     if (dates.isEmpty()) return emptyList()
-    val neighbors = listOf(settledPage - 1, settledPage + 1)
+    return sequenceOf(settledPage - 1, settledPage + 1)
         .filter { it in dates.indices }
         .map { dates[it] }
         .distinct()
-    return neighbors.mapNotNull { date ->
-        archiveImageRequest(date, latestDate, latestDateStatus, imageRevision)
-    }
+        .mapNotNull { date ->
+            archiveImageRequest(date, latestDate, latestDateStatus, imageRevision)
+        }
+        .toList()
 }
 
 /** A Coil request for [request], sized for the preview card. */
@@ -261,7 +263,6 @@ internal const val MAX_PREVIEW_ASPECT_RATIO = 2.5f
  * (and tests) supply a fixed [UiState] snapshot and capture callbacks to verify
  * interactions without standing up a real [BauhausViewModel].
  */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     uiState: UiState,
@@ -269,14 +270,14 @@ fun SettingsScreen(
     onSchedulingToggle: (Boolean) -> Unit,
     onSetWallpaperNow: () -> Unit,
     onSaveImage: () -> Unit,
+    onArchivePageSelected: (Int) -> Unit,
+    onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     onJumpToDate: (LocalDate) -> Unit = {},
     onFavoriteToggle: () -> Unit = {},
     onFavoritesFilterToggle: () -> Unit = {},
     onOpenUrl: (String) -> Unit = {},
     onAddQuickSettingsTile: () -> Unit = {},
-    onArchivePageSelected: (Int) -> Unit,
-    onRefresh: () -> Unit,
     showDatePicker: Boolean = false,
     onDatePickerVisibilityChange: (Boolean) -> Unit = {}
 ) {
@@ -290,42 +291,13 @@ fun SettingsScreen(
         showLocalDatePicker = false
         onDatePickerVisibilityChange(false)
     }
-    // Bound the picker by the newest date the service has published rather than
-    // by the device clock, which can name a day the archive does not have.
-    val newestDate = uiState.latestDate
-    val newestUtcMillis = remember(newestDate) { localDateToUtcMillis(newestDate) }
     if (datePickerVisible) {
-        val datePickerState = androidx.compose.material3.rememberDatePickerState(
-            initialSelectedDateMillis = localDateToUtcMillis(uiState.visibleDate),
-            selectableDates = remember(newestUtcMillis, newestDate.year) {
-                object : SelectableDates {
-                    override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis <= newestUtcMillis
-                    override fun isSelectableYear(year: Int): Boolean = year <= newestDate.year
-                }
-            }
+        ArchiveDatePickerDialog(
+            newestDate = uiState.latestDate,
+            initialSelectedDate = uiState.visibleDate,
+            onDateSelect = onJumpToDate,
+            onDismiss = dismissDatePicker
         )
-        DatePickerDialog(
-            onDismissRequest = dismissDatePicker,
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        datePickerState.selectedDateMillis?.let {
-                            onJumpToDate(utcMillisToLocalDate(it))
-                        }
-                        dismissDatePicker()
-                    }
-                ) {
-                    Text(stringResource(android.R.string.ok))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = dismissDatePicker) {
-                    Text(stringResource(android.R.string.cancel))
-                }
-            }
-        ) {
-            DatePicker(state = datePickerState)
-        }
     }
 
     var viewportHeightPx by remember { mutableIntStateOf(0) }
@@ -364,135 +336,13 @@ fun SettingsScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // -- Artwork preview --
-            val haptics = LocalHapticFeedback.current
-            var artworkCardSize by remember { mutableStateOf(IntSize.Zero) }
-            val saveImageLabel = stringResource(R.string.save_image)
-            Card(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .widthIn(max = previewMaxWidth)
-                    .fillMaxWidth()
-                    .onSizeChanged { artworkCardSize = it }
-                    // Long-press to save, and nothing on tap. The previous
-                    // combinedClickable(onClick = {}) made this a focusable target
-                    // that TalkBack announced as actionable and that did nothing
-                    // when activated. detectTapGestures adds no click semantics,
-                    // so the long-press action is declared explicitly instead.
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onLongPress = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSaveImage()
-                            }
-                        )
-                    }
-                    .semantics {
-                        onLongClick(label = saveImageLabel) {
-                            onSaveImage()
-                            true
-                        }
-                    }
-            ) {
-                val visiblePage = uiState.availableDates.indexOf(uiState.visibleDate).coerceAtLeast(0)
-                val pagerState = rememberPagerState(
-                    initialPage = visiblePage,
-                    pageCount = { uiState.availableDates.size }
-                )
-                val latestDate = uiState.latestDate
-                val aspectRatio = uiState.previewAspectRatio
-                val context = LocalContext.current
-                val imageLoader = remember(context) { SingletonImageLoader.get(context) }
-                val artworkPreviewSize = remember(artworkCardSize) { previewImageSizePx(artworkCardSize) }
-                // Bounded, because the archive pages backwards without limit and an
-                // unbounded set would accumulate a key per day the user ever visits.
-                // Access-ordered so the entries evicted are the pages furthest from
-                // wherever they are now.
-                val prefetchedNeighborKeys = remember(uiState.imageRevision) {
-                    object : LinkedHashMap<String, Unit>(16, 0.75f, true) {
-                        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>): Boolean =
-                            size > MAX_TRACKED_PREFETCH_KEYS
-                    }
-                }
-                // Keyed on pagerState alone. Keying on availableDates restarted this
-                // on every archive append, and a fresh snapshotFlow re-emits the
-                // current settledPage — re-firing onArchivePageSelected for the page
-                // already on screen. rememberUpdatedState keeps the body reading
-                // current values without making them restart keys.
-                val currentState by rememberUpdatedState(uiState)
-                val currentOnArchivePageSelected by rememberUpdatedState(onArchivePageSelected)
-                LaunchedEffect(pagerState) {
-                    snapshotFlow { pagerState.settledPage }
-                        .distinctUntilChanged()
-                        .collect { pageIndex ->
-                            currentOnArchivePageSelected(pageIndex)
-                            neighborPrefetchRequests(
-                                dates = currentState.availableDates,
-                                settledPage = pageIndex,
-                                latestDate = currentState.latestDate,
-                                latestDateStatus = currentState.latestDateStatus,
-                                imageRevision = currentState.imageRevision
-                            ).forEach { request ->
-                                if (prefetchedNeighborKeys.put(request.cacheKey, Unit) == null) {
-                                    imageLoader.enqueue(coilRequest(context, request, artworkPreviewSize))
-                                }
-                            }
-                        }
-                }
-                LaunchedEffect(visiblePage, uiState.availableDates.size) {
-                    if (pagerState.currentPage != visiblePage && visiblePage < pagerState.pageCount) {
-                        pagerState.scrollToPage(visiblePage)
-                    }
-                }
-
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(aspectRatio)
-                        .semantics { testTag = SettingsScreenTestTags.ARTWORK_PAGER }
-                ) { page ->
-                    val date = uiState.availableDates[page]
-                    val request = archiveImageRequest(
-                        date = date,
-                        latestDate = latestDate,
-                        latestDateStatus = uiState.latestDateStatus,
-                        imageRevision = uiState.imageRevision
-                    )
-                    val contentDescription = if (date == latestDate) {
-                        stringResource(R.string.todays_artwork)
-                    } else {
-                        stringResource(R.string.artwork_for_date, rememberDisplayDate(date))
-                    }
-                    // A null model renders nothing until the newest date resolves.
-                    val imageRequest = remember(context, artworkPreviewSize, request) {
-                        request?.let { coilRequest(context, it, artworkPreviewSize) }
-                    }
-                    // Fit, not Crop: the frame is already the artwork's own ratio,
-                    // and days whose dimensions differ should letterbox rather than
-                    // lose their edges — this is the preview someone decides from.
-                    AsyncImage(
-                        model = imageRequest,
-                        contentDescription = contentDescription,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(aspectRatio)
-                            .semantics {
-                                if (date == uiState.visibleDate) {
-                                    testTag = SettingsScreenTestTags.ARTWORK_PREVIEW
-                                }
-                            }
-                    )
-                }
-
-                Text(
-                    text = stringResource(R.string.viewing_date, rememberDisplayDate(uiState.visibleDate)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-                )
-            }
+            ArtworkPreviewCard(
+                uiState = uiState,
+                previewMaxWidth = previewMaxWidth,
+                onArchivePageSelect = onArchivePageSelected,
+                onSaveImage = onSaveImage,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
             Button(
                 onClick = { showLocalDatePicker = true },
                 modifier = Modifier
@@ -502,217 +352,44 @@ fun SettingsScreen(
                 Text(stringResource(R.string.jump_to_date))
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Start,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                FilterChip(
-                    selected = uiState.showFavoritesOnly,
-                    onClick = onFavoritesFilterToggle,
-                    enabled = uiState.showFavoritesOnly || uiState.favoriteDates.isNotEmpty(),
-                    label = { Text(stringResource(R.string.favorites_only)) },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Favorite,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    modifier = Modifier.semantics { testTag = SettingsScreenTestTags.FAVORITES_FILTER_CHIP }
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                IconButton(
-                    onClick = onFavoriteToggle,
-                    modifier = Modifier.semantics { testTag = SettingsScreenTestTags.FAVORITE_BUTTON }
-                ) {
-                    Icon(
-                        imageVector = if (uiState.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = stringResource(
-                            if (uiState.isFavorite) R.string.unfavorite_artwork else R.string.favorite_artwork
-                        ),
-                        tint = if (uiState.isFavorite) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
-                }
-            }
-
-            // -- Metadata (title, creator, date, source, style credit, licence) --
-            //
-            // The loading and failure branches are not decoration: a page whose
-            // metadata 404s has nothing to put in this slot, and without them the
-            // card simply vanished with no spinner and no explanation. Retry is
-            // pull-to-refresh rather than a button, because refresh() is rate
-            // limited and a button that silently does nothing is worse than none.
-            val loadedMetadata = uiState.metadata
-            if (loadedMetadata == null && (uiState.isMetadataLoading || uiState.metadataLoadFailed)) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (uiState.isMetadataLoading) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                            Text(
-                                text = stringResource(R.string.metadata_loading),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    text = stringResource(R.string.metadata_unavailable),
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Text(
-                                    text = stringResource(R.string.metadata_pull_to_retry),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-            loadedMetadata?.let { metadata ->
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val title = metadata.title.trim().ifBlank { stringResource(R.string.daily_bauhaus) }
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.semantics { heading() }
-                        )
-                        if (metadata.creator.isNotBlank()) {
-                            Text(
-                                text = metadata.creator,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (metadata.date.isNotBlank()) {
-                            Text(
-                                text = rememberDisplayDate(metadata.date),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (metadata.source.isNotBlank()) {
-                            Text(
-                                text = metadata.source,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (metadata.styleCredit.isNotBlank()) {
-                            Text(
-                                text = stringResource(R.string.style_credit, metadata.styleCredit),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        // The service publishes source_url / license_url so consumers
-                        // can credit the upstream collection properly. Both are CC0
-                        // museum links on scheduled runs; surfacing them is the whole
-                        // point of the pipeline republishing them.
-                        val attributionUrl = metadata.attributionUrl
-                        val licenseLink = metadata.licenseLink
-                        val licenseLabel = metadata.licenseLabel
-                        if (attributionUrl.isNotBlank() || licenseLink.isNotBlank()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                if (attributionUrl.isNotBlank()) {
-                                    TextButton(
-                                        onClick = { onOpenUrl(attributionUrl) },
-                                        modifier = Modifier.semantics {
-                                            testTag = SettingsScreenTestTags.VIEW_SOURCE_BUTTON
-                                        }
-                                    ) {
-                                        Text(stringResource(R.string.view_source))
-                                    }
-                                }
-                                if (licenseLink.isNotBlank()) {
-                                    TextButton(
-                                        onClick = { onOpenUrl(licenseLink) },
-                                        modifier = Modifier.semantics {
-                                            testTag = SettingsScreenTestTags.VIEW_LICENSE_BUTTON
-                                        }
-                                    ) {
-                                        Text(licenseLabel.ifBlank { stringResource(R.string.view_license) })
-                                    }
-                                }
-                            }
-                        } else if (licenseLabel.isNotBlank()) {
-                            Text(
-                                text = licenseLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-
-            // -- Wallpaper target selector --
-            Text(
-                text = stringResource(R.string.wallpaper_target),
-                style = MaterialTheme.typography.labelLarge
+            FavoritesBar(
+                isFavorite = uiState.isFavorite,
+                showFavoritesOnly = uiState.showFavoritesOnly,
+                hasFavorites = uiState.favoriteDates.isNotEmpty(),
+                onFavoritesFilterToggle = onFavoritesFilterToggle,
+                onFavoriteToggle = onFavoriteToggle
             )
 
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                WallpaperTarget.entries.forEachIndexed { index, target ->
-                    SegmentedButton(
-                        selected = uiState.wallpaperTarget == target,
-                        onClick = { onWallpaperTargetChange(target) },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = WallpaperTarget.entries.size
-                        )
-                    ) {
-                        val labelRes = when (target) {
-                            WallpaperTarget.HOME -> R.string.wallpaper_target_home
-                            WallpaperTarget.LOCK -> R.string.wallpaper_target_lock
-                            WallpaperTarget.BOTH -> R.string.wallpaper_target_both
-                        }
-                        Text(stringResource(labelRes))
-                    }
-                }
-            }
+            ArtworkMetadataSection(
+                metadata = uiState.metadata,
+                isLoading = uiState.isMetadataLoading,
+                loadFailed = uiState.metadataLoadFailed,
+                onOpenUrl = onOpenUrl
+            )
+
+            WallpaperTargetSelector(
+                selectedTarget = uiState.wallpaperTarget,
+                onWallpaperTargetChange = onWallpaperTargetChange
+            )
 
             // -- Daily updates toggle --
             ListItem(
-                headlineContent = { Text(stringResource(R.string.daily_updates)) },
-                trailingContent = {
-                    Switch(
-                        checked = uiState.schedulingEnabled,
-                        onCheckedChange = null
-                    )
-                },
                 modifier = Modifier
                     .toggleable(
                         value = uiState.schedulingEnabled,
                         onValueChange = onSchedulingToggle,
                         role = Role.Switch
                     )
-                    .semantics { testTag = SettingsScreenTestTags.DAILY_UPDATES_SWITCH }
-            )
+                    .semantics { testTag = SettingsScreenTestTags.DAILY_UPDATES_SWITCH },
+                trailingContent = {
+                    Switch(
+                        checked = uiState.schedulingEnabled,
+                        onCheckedChange = null
+                    )
+                }
+            ) {
+                Text(stringResource(R.string.daily_updates))
+            }
 
             uiState.lastUpdated?.let { date ->
                 Text(
@@ -724,50 +401,491 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            // -- Set wallpaper now --
-            Button(
-                onClick = onSetWallpaperNow,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics { testTag = SettingsScreenTestTags.SET_NOW_BUTTON },
-                enabled = !uiState.isSettingWallpaper
-            ) {
-                if (uiState.isSettingWallpaper) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text(stringResource(R.string.set_now))
-            }
+            WallpaperActionButtons(
+                isSettingWallpaper = uiState.isSettingWallpaper,
+                isSavingImage = uiState.isSavingImage,
+                onSetWallpaperNow = onSetWallpaperNow,
+                onSaveImage = onSaveImage,
+                onAddQuickSettingsTile = onAddQuickSettingsTile
+            )
+        }
+    }
+}
 
-            Button(
-                onClick = onSaveImage,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .semantics { testTag = SettingsScreenTestTags.SAVE_IMAGE_BUTTON },
-                enabled = !uiState.isSavingImage
-            ) {
-                if (uiState.isSavingImage) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                }
-                Text(stringResource(R.string.save_image))
+@Composable
+private fun ArchiveDatePickerDialog(
+    newestDate: LocalDate,
+    initialSelectedDate: LocalDate,
+    onDateSelect: (LocalDate) -> Unit,
+    onDismiss: () -> Unit
+) {
+    // Bound the picker by the newest date the service has published rather than
+    // by the device clock, which can name a day the archive does not have.
+    val newestUtcMillis = remember(newestDate) { localDateToUtcMillis(newestDate) }
+    val datePickerState = rememberDatePickerState(
+        initialSelectedDateMillis = localDateToUtcMillis(initialSelectedDate),
+        selectableDates = remember(newestUtcMillis, newestDate.year) {
+            object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis <= newestUtcMillis
+                override fun isSelectableYear(year: Int): Boolean = year <= newestDate.year
             }
-
-            // -- Quick Settings tile --
-            //
-            // requestAddTileService (API 33+) is the only way to put the tile in
-            // front of a user who would never go looking in the QS edit screen.
-            // The system rate-limits and de-duplicates the prompt itself, so the
-            // button stays visible rather than trying to guess whether the tile
-            // is already placed — there is no API to ask.
+        }
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
             TextButton(
-                onClick = onAddQuickSettingsTile,
+                onClick = {
+                    datePickerState.selectedDateMillis?.let { onDateSelect(utcMillisToLocalDate(it)) }
+                    onDismiss()
+                }
+            ) {
+                Text(stringResource(android.R.string.ok))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(android.R.string.cancel))
+            }
+        }
+    ) {
+        DatePicker(state = datePickerState)
+    }
+}
+
+@Composable
+private fun ArtworkPreviewCard(
+    uiState: UiState,
+    previewMaxWidth: Dp,
+    onArchivePageSelect: (Int) -> Unit,
+    onSaveImage: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = LocalHapticFeedback.current
+    var artworkCardSize by remember { mutableStateOf(IntSize.Zero) }
+    val saveImageLabel = stringResource(R.string.save_image)
+    Card(
+        modifier = modifier
+            .widthIn(max = previewMaxWidth)
+            .fillMaxWidth()
+            .onSizeChanged { artworkCardSize = it }
+            // Long-press to save, and nothing on tap. The previous
+            // combinedClickable(onClick = {}) made this a focusable target
+            // that TalkBack announced as actionable and that did nothing
+            // when activated. detectTapGestures adds no click semantics,
+            // so the long-press action is declared explicitly instead.
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onLongPress = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSaveImage()
+                    }
+                )
+            }
+            .semantics {
+                onLongClick(label = saveImageLabel) {
+                    onSaveImage()
+                    true
+                }
+            }
+    ) {
+        val visiblePage = uiState.availableDates.indexOf(uiState.visibleDate).coerceAtLeast(0)
+        val pagerState = rememberPagerState(initialPage = visiblePage) {
+            uiState.availableDates.size
+        }
+        val latestDate = uiState.latestDate
+        val aspectRatio = uiState.previewAspectRatio
+        val context = LocalContext.current
+        val artworkPreviewSize = remember(artworkCardSize) { previewImageSizePx(artworkCardSize) }
+
+        ArtworkPagerEffects(
+            pagerState = pagerState,
+            visiblePage = visiblePage,
+            uiState = uiState,
+            artworkPreviewSize = artworkPreviewSize,
+            onArchivePageSelect = onArchivePageSelect
+        )
+
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(aspectRatio)
+                .semantics { testTag = SettingsScreenTestTags.ARTWORK_PAGER }
+        ) { page ->
+            val date = uiState.availableDates[page]
+            val request = archiveImageRequest(
+                date = date,
+                latestDate = latestDate,
+                latestDateStatus = uiState.latestDateStatus,
+                imageRevision = uiState.imageRevision
+            )
+            val contentDescription = if (date == latestDate) {
+                stringResource(R.string.todays_artwork)
+            } else {
+                stringResource(R.string.artwork_for_date, rememberDisplayDate(date))
+            }
+            // A null model renders nothing until the newest date resolves.
+            val imageRequest = remember(context, artworkPreviewSize, request) {
+                request?.let { coilRequest(context, it, artworkPreviewSize) }
+            }
+            // Fit, not Crop: the frame is already the artwork's own ratio,
+            // and days whose dimensions differ should letterbox rather than
+            // lose their edges — this is the preview someone decides from.
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .semantics { testTag = SettingsScreenTestTags.ADD_TILE_BUTTON }
-            ) {
-                Text(stringResource(R.string.add_tile))
+                    .aspectRatio(aspectRatio)
+                    .semantics {
+                        if (date == uiState.visibleDate) {
+                            testTag = SettingsScreenTestTags.ARTWORK_PREVIEW
+                        }
+                    }
+            )
+        }
+
+        Text(
+            text = stringResource(R.string.viewing_date, rememberDisplayDate(uiState.visibleDate)),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+        )
+    }
+}
+
+@Composable
+private fun ArtworkPagerEffects(
+    pagerState: PagerState,
+    visiblePage: Int,
+    uiState: UiState,
+    artworkPreviewSize: IntSize,
+    onArchivePageSelect: (Int) -> Unit
+) {
+    val context = LocalContext.current
+    val imageLoader = remember(context) { SingletonImageLoader.get(context) }
+    // Bounded, because the archive pages backwards without limit and an
+    // unbounded set would accumulate a key per day the user ever visits.
+    // Access-ordered so the entries evicted are the pages furthest from
+    // wherever they are now.
+    val prefetchedNeighborKeys = remember(uiState.imageRevision) {
+        object : LinkedHashMap<String, Unit>(16, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>): Boolean =
+                size > MAX_TRACKED_PREFETCH_KEYS
+        }
+    }
+    // Keyed on pagerState alone. Keying on availableDates restarted this
+    // on every archive append, and a fresh snapshotFlow re-emits the
+    // current settledPage — re-firing onArchivePageSelected for the page
+    // already on screen. rememberUpdatedState keeps the body reading
+    // current values without making them restart keys.
+    val currentState by rememberUpdatedState(uiState)
+    val currentOnArchivePageSelect by rememberUpdatedState(onArchivePageSelect)
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }
+            .distinctUntilChanged()
+            .collect { pageIndex ->
+                currentOnArchivePageSelect(pageIndex)
+                neighborPrefetchRequests(
+                    dates = currentState.availableDates,
+                    settledPage = pageIndex,
+                    latestDate = currentState.latestDate,
+                    latestDateStatus = currentState.latestDateStatus,
+                    imageRevision = currentState.imageRevision
+                ).forEach { request ->
+                    if (prefetchedNeighborKeys.put(request.cacheKey, Unit) == null) {
+                        imageLoader.enqueue(coilRequest(context, request, artworkPreviewSize))
+                    }
+                }
             }
+    }
+    LaunchedEffect(visiblePage, uiState.availableDates.size) {
+        if (pagerState.currentPage != visiblePage && visiblePage < pagerState.pageCount) {
+            pagerState.scrollToPage(visiblePage)
+        }
+    }
+}
+
+@Composable
+private fun FavoritesBar(
+    isFavorite: Boolean,
+    showFavoritesOnly: Boolean,
+    hasFavorites: Boolean,
+    onFavoritesFilterToggle: () -> Unit,
+    onFavoriteToggle: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.Start,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        FilterChip(
+            selected = showFavoritesOnly,
+            onClick = onFavoritesFilterToggle,
+            enabled = showFavoritesOnly || hasFavorites,
+            label = { Text(stringResource(R.string.favorites_only)) },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Favorite,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            modifier = Modifier.semantics { testTag = SettingsScreenTestTags.FAVORITES_FILTER_CHIP }
+        )
+        Spacer(modifier = Modifier.weight(1f))
+        IconButton(
+            onClick = onFavoriteToggle,
+            modifier = Modifier.semantics { testTag = SettingsScreenTestTags.FAVORITE_BUTTON }
+        ) {
+            Icon(
+                imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                contentDescription = stringResource(
+                    if (isFavorite) R.string.unfavorite_artwork else R.string.favorite_artwork
+                ),
+                tint = if (isFavorite) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtworkMetadataSection(
+    metadata: ArtworkMetadata?,
+    isLoading: Boolean,
+    loadFailed: Boolean,
+    onOpenUrl: (String) -> Unit
+) {
+    // The loading and failure branches are not decoration: a page whose
+    // metadata 404s has nothing to put in this slot, and without them the
+    // card simply vanished with no spinner and no explanation. Retry is
+    // pull-to-refresh rather than a button, because refresh() is rate
+    // limited and a button that silently does nothing is worse than none.
+    if (metadata == null && (isLoading || loadFailed)) {
+        MetadataStatusCard(isLoading = isLoading)
+    } else if (metadata != null) {
+        ArtworkMetadataCard(metadata = metadata, onOpenUrl = onOpenUrl)
+    }
+}
+
+@Composable
+private fun MetadataStatusCard(isLoading: Boolean) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (isLoading) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                Text(
+                    text = stringResource(R.string.metadata_loading),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.metadata_unavailable),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = stringResource(R.string.metadata_pull_to_retry),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtworkMetadataCard(metadata: ArtworkMetadata, onOpenUrl: (String) -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            val title = metadata.title.trim().ifBlank { stringResource(R.string.daily_bauhaus) }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() }
+            )
+            MetadataSubtextLine(text = metadata.creator, style = MaterialTheme.typography.bodyMedium)
+            if (metadata.date.isNotBlank()) {
+                MetadataSubtextLine(
+                    text = rememberDisplayDate(metadata.date),
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+            MetadataSubtextLine(text = metadata.source, style = MaterialTheme.typography.labelMedium)
+            if (metadata.styleCredit.isNotBlank()) {
+                MetadataSubtextLine(
+                    text = stringResource(R.string.style_credit, metadata.styleCredit),
+                    style = MaterialTheme.typography.labelMedium
+                )
+            }
+
+            MetadataAttributionSection(
+                attributionUrl = metadata.attributionUrl,
+                licenseLink = metadata.licenseLink,
+                licenseLabel = metadata.licenseLabel,
+                onOpenUrl = onOpenUrl
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetadataSubtextLine(text: String, style: TextStyle) {
+    if (text.isBlank()) return
+    Text(
+        text = text,
+        style = style,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+@Composable
+private fun MetadataAttributionSection(
+    attributionUrl: String,
+    licenseLink: String,
+    licenseLabel: String,
+    onOpenUrl: (String) -> Unit
+) {
+    // The service publishes source_url / license_url so consumers can credit the
+    // upstream collection properly. Both are CC0 museum links on scheduled runs;
+    // surfacing them is the whole point of the pipeline republishing them.
+    if (attributionUrl.isNotBlank() || licenseLink.isNotBlank()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (attributionUrl.isNotBlank()) {
+                TextButton(
+                    onClick = { onOpenUrl(attributionUrl) },
+                    modifier = Modifier.semantics {
+                        testTag = SettingsScreenTestTags.VIEW_SOURCE_BUTTON
+                    }
+                ) {
+                    Text(stringResource(R.string.view_source))
+                }
+            }
+            if (licenseLink.isNotBlank()) {
+                TextButton(
+                    onClick = { onOpenUrl(licenseLink) },
+                    modifier = Modifier.semantics {
+                        testTag = SettingsScreenTestTags.VIEW_LICENSE_BUTTON
+                    }
+                ) {
+                    Text(licenseLabel.ifBlank { stringResource(R.string.view_license) })
+                }
+            }
+        }
+    } else if (licenseLabel.isNotBlank()) {
+        MetadataSubtextLine(text = licenseLabel, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun WallpaperTargetSelector(
+    selectedTarget: WallpaperTarget,
+    onWallpaperTargetChange: (WallpaperTarget) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text(
+            text = stringResource(R.string.wallpaper_target),
+            style = MaterialTheme.typography.labelLarge
+        )
+
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            WallpaperTarget.entries.forEachIndexed { index, target ->
+                SegmentedButton(
+                    selected = selectedTarget == target,
+                    onClick = { onWallpaperTargetChange(target) },
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = WallpaperTarget.entries.size
+                    )
+                ) {
+                    val labelRes = when (target) {
+                        WallpaperTarget.HOME -> R.string.wallpaper_target_home
+                        WallpaperTarget.LOCK -> R.string.wallpaper_target_lock
+                        WallpaperTarget.BOTH -> R.string.wallpaper_target_both
+                    }
+                    Text(stringResource(labelRes))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WallpaperActionButtons(
+    isSettingWallpaper: Boolean,
+    isSavingImage: Boolean,
+    onSetWallpaperNow: () -> Unit,
+    onSaveImage: () -> Unit,
+    onAddQuickSettingsTile: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Button(
+            onClick = onSetWallpaperNow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { testTag = SettingsScreenTestTags.SET_NOW_BUTTON },
+            enabled = !isSettingWallpaper
+        ) {
+            if (isSettingWallpaper) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(stringResource(R.string.set_now))
+        }
+
+        Button(
+            onClick = onSaveImage,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { testTag = SettingsScreenTestTags.SAVE_IMAGE_BUTTON },
+            enabled = !isSavingImage
+        ) {
+            if (isSavingImage) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+            }
+            Text(stringResource(R.string.save_image))
+        }
+
+        // -- Quick Settings tile --
+        //
+        // requestAddTileService (API 33+) is the only way to put the tile in
+        // front of a user who would never go looking in the QS edit screen.
+        // The system rate-limits and de-duplicates the prompt itself, so the
+        // button stays visible rather than trying to guess whether the tile
+        // is already placed — there is no API to ask.
+        TextButton(
+            onClick = onAddQuickSettingsTile,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { testTag = SettingsScreenTestTags.ADD_TILE_BUTTON }
+        ) {
+            Text(stringResource(R.string.add_tile))
         }
     }
 }

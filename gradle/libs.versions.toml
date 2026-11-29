@@ -1,12 +1,13 @@
 [versions]
 guavaSecurity = "33.8.0-android"
 wireSecurity = "7.1.2"
-agp = "9.6.0-alpha06"
+agp = "9.6.0-alpha07"
 # benchmark-common 1.5.0 is built against Wire 6; keep its patched minimum on 6.x.
 wireBenchmark = "6.4.7"
 macrobenchmark = "1.5.0"
 profileinstaller = "1.4.1"
 uiautomator = "2.4.1"
+testRunner = "1.7.0"
 compileSdk = "37"
 # Compose 1.13 (compose-bom 2026.11.01) requires compileSdk 37.1 or later.
 compileSdkMinor = "1"
@@ -16,7 +17,7 @@ coreKtx = "1.19.1"
 junit = "4.13.2"
 junitVersion = "1.3.0"
 espressoCore = "3.7.0"
-lifecycleRuntimeKtx = "2.11.0"
+lifecycleRuntimeKtx = "2.11.1"
 activityCompose = "1.13.0"
 kotlin = "2.4.21"
 composeBom = "2026.11.01"
@@ -80,7 +81,7 @@ lifecycle-viewmodel-savedstate = { group = "androidx.lifecycle", name = "lifecyc
 androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
 benchmark-macro-junit4 = { group = "androidx.benchmark", name = "benchmark-macro-junit4", version.ref = "macrobenchmark" }
 androidx-test-uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
-androidx-test-runner = { group = "androidx.test", name = "runner", version = "1.7.0" }
+androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "testRunner" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
 aboutlibraries-compose = { group = "com.mikepenz", name = "aboutlibraries-compose-m3", version.ref = "aboutlibraries" }
 leakcanary-android = { group = "com.squareup.leakcanary", name = "leakcanary-android-process", version.ref = "leakcanary" }
@@ -99,7 +100,6 @@ compose-lint-checks = { group = "com.slack.lint.compose", name = "compose-lint-c
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-test = { id = "com.android.test", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version = "2.4.21" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 aboutlibraries = { id = "com.mikepenz.aboutlibraries.plugin", version.ref = "aboutlibraries" }
 google-services = { id = "com.google.gms.google-services", version.ref = "googleServices" }

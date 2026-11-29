@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
@@ -25,11 +24,13 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -47,6 +48,7 @@ import com.cascadiacollections.bauhaus.ui.BauhausViewModel
 import com.cascadiacollections.bauhaus.ui.SettingsScreen
 import com.cascadiacollections.bauhaus.ui.SettingsScreenTestTags
 import com.cascadiacollections.bauhaus.ui.theme.BauhausTheme
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -75,7 +77,6 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* Denied is fine — updates just happen without a progress notification. */ }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -85,99 +86,22 @@ class MainActivity : ComponentActivity() {
                 val snackbarHostState = remember { SnackbarHostState() }
                 val scope = rememberCoroutineScope()
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-                // repeatOnLifecycle, not a bare LaunchedEffect: composition
-                // outlives the Activity being stopped, so a plain collect would
-                // consume events into a SnackbarHost nobody can see, and would call
-                // startActivity from the background — which the system blocks.
-                val lifecycleOwner = LocalLifecycleOwner.current
-                LaunchedEffect(lifecycleOwner) {
-                    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        viewModel.snackbarEvent.collect { event ->
-                            val result = snackbarHostState.showSnackbar(
-                                message = event.message,
-                                actionLabel = event.uri?.let { getString(R.string.action_open) },
-                                duration = SnackbarDuration.Short
-                            )
-                            if (result == SnackbarResult.ActionPerformed) {
-                                event.uri?.let { uri ->
-                                    startActivity(Intent(Intent.ACTION_VIEW, uri))
-                                }
-                            }
-                        }
-                    }
-                }
-                LaunchedEffect(lifecycleOwner) {
-                    lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        viewModel.shareArtworkEvent.collect { event ->
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, event.text)
-                            }
-                            val chooser = Intent.createChooser(intent, getString(R.string.share_artwork))
-                            try {
-                                startActivity(chooser)
-                            } catch (_: ActivityNotFoundException) {
-                                snackbarHostState.showSnackbar(
-                                    message = getString(R.string.error_share_unavailable),
-                                    duration = SnackbarDuration.Short
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Launcher shortcuts. "Set today's" is deliberately routed through
-                // the scheduler rather than a direct fetch, so it inherits the
-                // worker's "already set today" skip and its unique-work collapse
-                // — a shortcut tapped five times still costs one request at most.
                 var showArchivePicker by rememberSaveable { mutableStateOf(false) }
-                LaunchedEffect(pendingShortcutAction) {
-                    when (pendingShortcutAction) {
-                        ACTION_SET_TODAY -> {
-                            (application as AppContainerProvider).container
-                                .wallpaperScheduler.requestImmediateUpdate()
-                            snackbarHostState.showSnackbar(
-                                message = getString(R.string.shortcut_update_requested),
-                                duration = SnackbarDuration.Short
-                            )
-                        }
 
-                        ACTION_BROWSE_ARCHIVE -> showArchivePicker = true
-                    }
-                    pendingShortcutAction = null
-                }
+                CollectViewModelEvents(snackbarHostState)
+                HandleLauncherShortcut(
+                    action = pendingShortcutAction,
+                    snackbarHostState = snackbarHostState,
+                    onShowArchivePicker = { showArchivePicker = true },
+                    onConsume = { pendingShortcutAction = null }
+                )
 
                 Scaffold(
                     topBar = {
-                        CenterAlignedTopAppBar(
-                            title = { Text(stringResource(R.string.app_name)) },
-                            actions = {
-                                IconButton(
-                                    onClick = viewModel::shareCurrentArtwork,
-                                    enabled = !uiState.isSavingImage,
-                                    modifier = Modifier.semantics {
-                                        testTag = SettingsScreenTestTags.SHARE_ICON
-                                    }
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Share,
-                                        contentDescription = stringResource(R.string.share_artwork)
-                                    )
-                                }
-                                IconButton(
-                                    onClick = viewModel::saveImageToGallery,
-                                    enabled = !uiState.isSavingImage,
-                                    modifier = Modifier.semantics {
-                                        testTag = SettingsScreenTestTags.DOWNLOAD_ICON
-                                    }
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_download),
-                                        contentDescription = stringResource(R.string.save_image)
-                                    )
-                                }
-                            }
+                        BauhausTopBar(
+                            isSavingImage = uiState.isSavingImage,
+                            onShareClick = viewModel::shareCurrentArtwork,
+                            onSaveClick = viewModel::saveImageToGallery
                         )
                     },
                     snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -188,25 +112,13 @@ class MainActivity : ComponentActivity() {
                         onSchedulingToggle = viewModel::setSchedulingEnabled,
                         onSetWallpaperNow = viewModel::setWallpaperNow,
                         onSaveImage = viewModel::saveImageToGallery,
+                        onArchivePageSelected = viewModel::onArchivePageSelected,
+                        onRefresh = viewModel::refresh,
+                        modifier = Modifier.padding(innerPadding),
                         onJumpToDate = viewModel::jumpToDate,
                         onFavoriteToggle = viewModel::toggleFavorite,
                         onFavoritesFilterToggle = viewModel::toggleFavoritesFilter,
-                        onOpenUrl = { url ->
-                            try {
-                                startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
-                            } catch (_: ActivityNotFoundException) {
-                                scope.launch {
-                                    snackbarHostState.showSnackbar(
-                                        message = getString(R.string.error_open_link_unavailable),
-                                        duration = SnackbarDuration.Short
-                                    )
-                                }
-                            }
-                        },
-                        onArchivePageSelected = viewModel::onArchivePageSelected,
-                        onRefresh = viewModel::refresh,
-                        showDatePicker = showArchivePicker,
-                        onDatePickerVisibilityChange = { showArchivePicker = it },
+                        onOpenUrl = { url -> openExternalUrl(url, snackbarHostState, scope) },
                         onAddQuickSettingsTile = {
                             // Asked for here rather than at cold start: this is
                             // the moment a background progress notification
@@ -223,9 +135,95 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
-                        modifier = Modifier.padding(innerPadding)
+                        showDatePicker = showArchivePicker,
+                        onDatePickerVisibilityChange = { showArchivePicker = it }
                     )
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun CollectViewModelEvents(snackbarHostState: SnackbarHostState) {
+        // repeatOnLifecycle, not a bare LaunchedEffect: composition outlives the
+        // Activity being stopped, so a plain collect would consume events into a
+        // SnackbarHost nobody can see, and would call startActivity from the
+        // background — which the system blocks.
+        val lifecycleOwner = LocalLifecycleOwner.current
+        LaunchedEffect(lifecycleOwner) {
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    viewModel.snackbarEvent.collect { (message, uri) ->
+                        val result = snackbarHostState.showSnackbar(
+                            message = message,
+                            actionLabel = uri?.let { getString(R.string.action_open) },
+                            duration = SnackbarDuration.Short
+                        )
+                        if (result == SnackbarResult.ActionPerformed && uri != null) {
+                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                        }
+                    }
+                }
+                launch {
+                    viewModel.shareArtworkEvent.collect { event ->
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, event.text)
+                        }
+                        val chooser = Intent.createChooser(intent, getString(R.string.share_artwork))
+                        try {
+                            startActivity(chooser)
+                        } catch (_: ActivityNotFoundException) {
+                            snackbarHostState.showSnackbar(
+                                message = getString(R.string.error_share_unavailable),
+                                duration = SnackbarDuration.Short
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun HandleLauncherShortcut(
+        action: String?,
+        snackbarHostState: SnackbarHostState,
+        onShowArchivePicker: () -> Unit,
+        onConsume: () -> Unit
+    ) {
+        val currentOnShowArchivePicker by rememberUpdatedState(onShowArchivePicker)
+        val currentOnConsume by rememberUpdatedState(onConsume)
+        // Launcher shortcuts. "Set today's" is deliberately routed through the
+        // scheduler rather than a direct fetch, so it inherits the worker's
+        // "already set today" skip and its unique-work collapse — a shortcut
+        // tapped five times still costs one request at most.
+        LaunchedEffect(action) {
+            when (action) {
+                ACTION_SET_TODAY -> {
+                    (application as AppContainerProvider).container
+                        .wallpaperScheduler.requestImmediateUpdate()
+                    snackbarHostState.showSnackbar(
+                        message = getString(R.string.shortcut_update_requested),
+                        duration = SnackbarDuration.Short
+                    )
+                }
+
+                ACTION_BROWSE_ARCHIVE -> currentOnShowArchivePicker()
+            }
+            if (action != null) currentOnConsume()
+        }
+    }
+
+    private fun openExternalUrl(url: String, snackbarHostState: SnackbarHostState, scope: CoroutineScope) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+        } catch (_: ActivityNotFoundException) {
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    message = getString(R.string.error_open_link_unavailable),
+                    duration = SnackbarDuration.Short
+                )
             }
         }
     }
@@ -294,4 +292,37 @@ class MainActivity : ComponentActivity() {
         /** Launcher shortcut: open the archive date picker. */
         const val ACTION_BROWSE_ARCHIVE = "com.cascadiacollections.bauhaus.action.BROWSE_ARCHIVE"
     }
+}
+
+@Composable
+private fun BauhausTopBar(isSavingImage: Boolean, onShareClick: () -> Unit, onSaveClick: () -> Unit) {
+    CenterAlignedTopAppBar(
+        title = { Text(stringResource(R.string.app_name)) },
+        actions = {
+            IconButton(
+                onClick = onShareClick,
+                enabled = !isSavingImage,
+                modifier = Modifier.semantics {
+                    testTag = SettingsScreenTestTags.SHARE_ICON
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Share,
+                    contentDescription = stringResource(R.string.share_artwork)
+                )
+            }
+            IconButton(
+                onClick = onSaveClick,
+                enabled = !isSavingImage,
+                modifier = Modifier.semantics {
+                    testTag = SettingsScreenTestTags.DOWNLOAD_ICON
+                }
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_download),
+                    contentDescription = stringResource(R.string.save_image)
+                )
+            }
+        }
+    )
 }

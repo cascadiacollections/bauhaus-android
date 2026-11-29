@@ -112,7 +112,7 @@ class BauhausApplication :
     /**
      * Provides the app-wide [ImageLoader] for Coil's `AsyncImage`.
      *
-     * Uses the shared [HttpModule] client so that:
+     * Uses the shared [HttpModule][com.cascadiacollections.bauhaus.data.HttpModule] client so that:
      * - AVIF/WebP format negotiation works via the `Accept` header interceptor
      * - OkHttp disk cache is shared (5-min TTL for `/api/today`)
      * - Memory cache uses Coil's default (25 % of heap — plenty for one image)
@@ -136,22 +136,12 @@ class BauhausApplication :
 
     // -- WorkManager --
 
-    /** Enqueues (or keeps) the daily periodic wallpaper worker. */
-    fun scheduleWallpaperWorker() {
-        container.wallpaperScheduler.scheduleDaily()
-    }
-
-    /** Cancels the daily periodic worker (called when the user disables scheduling). */
-    fun cancelWallpaperWorker() {
-        container.wallpaperScheduler.cancelDaily()
-    }
-
     /** Only schedules the worker if the user has not disabled daily updates. */
     private fun scheduleWallpaperWorkerIfEnabled() {
         appScope.launch {
             val enabled = container.settingsRepository.schedulingEnabled.first()
             if (enabled) {
-                scheduleWallpaperWorker()
+                container.wallpaperScheduler.scheduleDaily()
             }
         }
     }

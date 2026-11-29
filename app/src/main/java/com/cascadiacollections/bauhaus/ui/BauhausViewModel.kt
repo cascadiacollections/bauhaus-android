@@ -38,6 +38,8 @@ import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.LinkedHashMap
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -51,9 +53,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Aspect ratio the preview card uses until the service tells us the artwork's real shape. */
 const val FALLBACK_ASPECT_RATIO = 4f / 3f
@@ -86,6 +90,9 @@ data class ShareArtworkEvent(val uri: Uri, val text: String)
  * Every field drives a corresponding UI element in [SettingsScreen]; Compose
  * recomposes only the affected subtree when a single field changes.
  *
+ * @property wallpaperTarget Which screen(s) receive newly applied wallpapers.
+ * @property schedulingEnabled Whether the daily periodic worker is enabled.
+ * @property lastUpdated ISO date string of the last applied artwork, or `null`.
  * @property latestDate The newest date the service has published. The UI needs
  *   this — not the device clock — to know when a page should be requested as
  *   `/api/today` rather than `/api/<date>`.
@@ -95,6 +102,19 @@ data class ShareArtworkEvent(val uri: Uri, val text: String)
  *   metadata that carries variant dimensions and then held for the session. Each
  *   day's artwork has its own dimensions, so recomputing this per page would
  *   resize the card under the user's finger as they swipe.
+ * @property visibleDate Currently displayed artwork date in the pager.
+ * @property availableDates Ordered list of dates currently browsable in the pager.
+ * @property reachedArchiveStart `true` once the oldest page of the archive has been reached.
+ * @property metadata Loaded metadata for [visibleDate], or `null` while loading/unavailable.
+ * @property isMetadataLoading `true` while metadata for [visibleDate] is in flight.
+ * @property metadataLoadFailed `true` if loading metadata for [visibleDate] failed.
+ * @property isSettingWallpaper `true` while applying the visible artwork as wallpaper.
+ * @property isRefreshing `true` while a pull-to-refresh gesture is in flight.
+ * @property isSavingImage `true` while saving the visible artwork to the gallery.
+ * @property imageRevision Monotonic counter bumped on refresh to bypass stale Coil memory keys.
+ * @property isFavorite `true` if [visibleDate] is in [favoriteDates].
+ * @property showFavoritesOnly `true` when the pager is filtered to [favoriteDates].
+ * @property favoriteDates Set of dates the user has favorited.
  */
 data class UiState(
     val wallpaperTarget: WallpaperTarget = WallpaperTarget.BOTH,
@@ -119,7 +139,7 @@ data class UiState(
 )
 
 /**
- * Drives the [SettingsScreen] UI by combining [SettingsRepository] flows with
+ * Drives the [SettingsScreen] UI by combining [SettingsStore] flows with
  * transient action state (loading spinners, snackbar events).
  *
  * ## Dependency injection
@@ -200,10 +220,10 @@ class BauhausViewModel(
     private val refreshCooldownMs: Long = 30_000L
     private var lastRefreshAt: Long = 0L
 
-    /** Pull-to-refresh gestures, served one at a time by the collector in [init]. */
+    /** Pull-to-refresh gestures, served one at a time by the collector in the initializer. */
     private val refreshRequests = requestChannel()
 
-    /** Pager-reached-the-end signals, served one at a time by the collector in [init]. */
+    /** Pager-reached-the-end signals, served one at a time by the collector in the initializer. */
     private val archiveAppendRequests = requestChannel()
 
     private fun getString(@StringRes resId: Int): String = getApplication<Application>().getString(resId)
@@ -250,8 +270,8 @@ class BauhausViewModel(
         viewModelScope.launch {
             settings.favorites.collect { favStrings ->
                 val favDates = favStrings.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
-                var metadataDateToLoad: LocalDate? = null
-                _uiState.update { state ->
+                val previousVisible = _uiState.value.visibleDate
+                val updated = _uiState.updateAndGet { state ->
                     val newAvailableDates = if (state.showFavoritesOnly) {
                         favDates.sortedDescending()
                     } else {
@@ -262,19 +282,21 @@ class BauhausViewModel(
                     } else {
                         state.visibleDate
                     }
+                    val dateChanged = newVisibleDate != state.visibleDate
                     val cached = metadataByDate[newVisibleDate]
-                    if (cached == null) {
-                        metadataDateToLoad = newVisibleDate
-                    }
                     state.copy(
                         visibleDate = newVisibleDate,
-                        metadata = cached,
+                        metadata = cached ?: if (dateChanged) null else state.metadata,
+                        isMetadataLoading = if (dateChanged) cached == null else state.isMetadataLoading,
+                        metadataLoadFailed = if (dateChanged) false else state.metadataLoadFailed,
                         isFavorite = newVisibleDate in favDates,
                         favoriteDates = favDates,
                         availableDates = newAvailableDates
                     )
                 }
-                metadataDateToLoad?.let { loadMetadataForDate(it, force = false) }
+                if (updated.visibleDate != previousVisible && updated.metadata == null) {
+                    loadMetadataForDate(updated.visibleDate)
+                }
             }
         }
         viewModelScope.launch {
@@ -447,7 +469,7 @@ class BauhausViewModel(
         // isMetadataLoading, so the card would settle into "no metadata, not
         // loading, not failed" and render nothing at all.
         if (restoredVisible != anchorDate) {
-            loadMetadataForDate(restoredVisible, force = false)
+            loadMetadataForDate(restoredVisible)
         }
     }
 
@@ -518,7 +540,7 @@ class BauhausViewModel(
             )
         }
         if (cached == null) {
-            loadMetadataForDate(date, force = false)
+            loadMetadataForDate(date)
         }
     }
 
@@ -573,7 +595,7 @@ class BauhausViewModel(
                     return@withLock
                 }
 
-                allBrowsableDates = allBrowsableDates + appended
+                allBrowsableDates += appended
 
                 val cached = metadataByDate[date]
                 _uiState.update {
@@ -587,7 +609,7 @@ class BauhausViewModel(
                     )
                 }
                 if (cached == null) {
-                    loadMetadataForDate(date, force = false)
+                    loadMetadataForDate(date)
                 }
             }
         }
@@ -621,32 +643,32 @@ class BauhausViewModel(
      * sorted favorites list; exiting restores [allBrowsableDates].
      */
     fun toggleFavoritesFilter() {
-        var metadataDateToLoad: LocalDate? = null
-        _uiState.update { state ->
-            val newShowFavoritesOnly = !state.showFavoritesOnly
-            val newAvailableDates = if (newShowFavoritesOnly) {
-                state.favoriteDates.sortedDescending()
-            } else {
-                allBrowsableDates
-            }
-            val newVisibleDate = if (newAvailableDates.contains(state.visibleDate)) {
-                state.visibleDate
-            } else {
-                newAvailableDates.firstOrNull() ?: state.visibleDate
-            }
-            val cached = metadataByDate[newVisibleDate]
-            if (cached == null) {
-                metadataDateToLoad = newVisibleDate
-            }
-            state.copy(
-                showFavoritesOnly = newShowFavoritesOnly,
-                availableDates = newAvailableDates,
-                visibleDate = newVisibleDate,
-                metadata = cached,
-                isFavorite = newVisibleDate in state.favoriteDates
-            )
+        val previousVisible = _uiState.value.visibleDate
+        val updated = _uiState.updateAndGet { it.withToggledFavoritesFilter() }
+        if (updated.metadata == null && (updated.visibleDate != previousVisible || !updated.isMetadataLoading)) {
+            loadMetadataForDate(updated.visibleDate)
         }
-        metadataDateToLoad?.let { loadMetadataForDate(it, force = false) }
+    }
+
+    private fun UiState.withToggledFavoritesFilter(): UiState {
+        val newShowFavoritesOnly = !showFavoritesOnly
+        val newAvailableDates = if (newShowFavoritesOnly) favoriteDates.sortedDescending() else allBrowsableDates
+        val newVisibleDate = if (visibleDate in newAvailableDates) {
+            visibleDate
+        } else {
+            newAvailableDates.firstOrNull() ?: visibleDate
+        }
+        val dateChanged = newVisibleDate != visibleDate
+        val cached = metadataByDate[newVisibleDate]
+        return copy(
+            showFavoritesOnly = newShowFavoritesOnly,
+            availableDates = newAvailableDates,
+            visibleDate = newVisibleDate,
+            metadata = cached ?: if (dateChanged) null else metadata,
+            isMetadataLoading = if (dateChanged) cached == null else isMetadataLoading,
+            metadataLoadFailed = if (dateChanged) false else metadataLoadFailed,
+            isFavorite = newVisibleDate in favoriteDates
+        )
     }
 
     /**
@@ -763,9 +785,6 @@ class BauhausViewModel(
         if (_uiState.value.isSavingImage) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingImage = true) }
-            val resolver = getApplication<Application>().contentResolver
-            var pendingUri: Uri? = null
-            var saveSucceeded = false
             try {
                 val visibleDate = _uiState.value.visibleDate
                 // The same route the preview used, so what is saved is what is shown.
@@ -781,20 +800,35 @@ class BauhausViewModel(
                     "image/webp" -> "webp"
                     else -> "jpg"
                 }
-                val displayName = "bauhaus_$visibleDate.$extension"
+                val uri = persistImageToMediaStore(
+                    bytes = bytes,
+                    displayName = "bauhaus_$visibleDate.$extension",
+                    mimeType = mimeType
+                )
+                _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.image_saved), uri))
+            } catch (e: Exception) {
+                emitError(e, R.string.error_save_image)
+            } finally {
+                _uiState.update { it.copy(isSavingImage = false) }
+            }
+        }
+    }
 
-                val contentValues = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
-                    put(MediaStore.Images.Media.MIME_TYPE, mimeType)
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Bauhaus")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
+    private suspend fun persistImageToMediaStore(bytes: ByteArray, displayName: String, mimeType: String): Uri =
+        withContext(Dispatchers.IO) {
+            val resolver = getApplication<Application>().contentResolver
+            val contentValues = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Bauhaus")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
 
-                val uri = checkNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)) {
-                    "MediaStore insert returned null"
-                }
-                pendingUri = uri
-
+            val uri = checkNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)) {
+                "MediaStore insert returned null"
+            }
+            var saveSucceeded = false
+            try {
                 checkNotNull(resolver.openOutputStream(uri)) {
                     "Failed to open output stream for URI: $uri"
                 }.use { it.write(bytes) }
@@ -803,20 +837,16 @@ class BauhausViewModel(
                 contentValues.put(MediaStore.Images.Media.IS_PENDING, 0)
                 resolver.update(uri, contentValues, null, null)
                 saveSucceeded = true
-                _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.image_saved), uri))
-            } catch (e: Exception) {
-                emitError(e, R.string.error_save_image)
+                uri
             } finally {
                 if (!saveSucceeded) {
-                    pendingUri?.let { uri ->
+                    withContext(NonCancellable) {
                         runCatching { resolver.delete(uri, null, null) }
                             .onFailure { CrashReporter.recordException(it) }
                     }
                 }
-                _uiState.update { it.copy(isSavingImage = false) }
             }
         }
-    }
 
     /**
      * Requests a refresh of the visible artwork's metadata (pull-to-refresh).
@@ -892,14 +922,12 @@ class BauhausViewModel(
         }
     }
 
-    private fun loadMetadataForDate(date: LocalDate, force: Boolean) {
-        if (!force) {
-            metadataByDate[date]?.let { cached ->
-                _uiState.update {
-                    if (it.visibleDate == date) it.copy(metadata = cached) else it
-                }
-                return
+    private fun loadMetadataForDate(date: LocalDate) {
+        metadataByDate[date]?.let { cached ->
+            _uiState.update {
+                if (it.visibleDate == date) it.copy(metadata = cached) else it
             }
+            return
         }
 
         viewModelScope.launch {
@@ -973,7 +1001,7 @@ class BauhausViewModel(
                 _uiState.update { it.copy(reachedArchiveStart = true) }
                 return@withLock
             }
-            allBrowsableDates = allBrowsableDates + nextOlderDate
+            allBrowsableDates += nextOlderDate
             _uiState.update { state ->
                 if (!state.showFavoritesOnly) {
                     state.copy(availableDates = allBrowsableDates)

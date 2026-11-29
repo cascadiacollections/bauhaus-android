@@ -40,11 +40,13 @@ android {
                 ?: keystoreProperties["storeFile"]?.toString()?.let { rootProject.file(it) }
             val storePwd = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
                 ?: keystoreProperties["storePassword"]?.toString()
-            if (alias != null && keyPwd != null && storePath != null && storePwd != null) {
-                keyAlias = alias
-                keyPassword = keyPwd
-                storeFile = storePath
-                storePassword = storePwd
+            val keyCredentials = if (alias != null && keyPwd != null) alias to keyPwd else null
+            val storeCredentials = if (storePath != null && storePwd != null) storePath to storePwd else null
+            if (keyCredentials != null && storeCredentials != null) {
+                keyAlias = keyCredentials.first
+                keyPassword = keyCredentials.second
+                storeFile = storeCredentials.first
+                storePassword = storeCredentials.second
             }
         }
     }
@@ -148,8 +150,6 @@ android {
         // Off-by-default checks worth having.
         enable += setOf("StopShip", "WrongThreadInterprocedural", "UnusedIds", "ComposeM2Api")
         checkReleaseBuilds = true
-        // SARIF feeds GitHub code scanning (see .github/workflows/build.yml).
-        sarifReport = true
     }
 
     packaging {
@@ -165,7 +165,7 @@ android {
             excludes += "/*.txt"
             excludes += "/*.properties"
         }
-        // Use native libraries compression for smaller APK, faster load on Android 6+
+        // Store native libraries uncompressed in the APK for direct mmap loading
         jniLibs {
             useLegacyPackaging = false
         }

@@ -121,17 +121,27 @@ internal class FakeBauhausApi : BauhausApiClient {
         return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     }
 
+    /** Number of times [fetchTodayImageRaw] or [fetchImageRawForDate] has been called. */
+    var rawImageCalls = 0
+
+    /** When set, raw image fetches park until it completes. */
+    var rawImageGate: CompletableDeferred<Unit>? = null
+
     override suspend fun fetchTodayImageRaw(): Pair<ByteArray, String> {
+        rawImageCalls++
+        rawImageGate?.await()
         if (throwIOException) throw java.io.IOException("Unable to resolve host")
         if (shouldThrow) throw RuntimeException("Unexpected error")
-        return byteArrayOf(0) to "image/jpeg"
+        return byteArrayOf(1, 2, 3) to "image/jpeg"
     }
 
     override suspend fun fetchImageRawForDate(date: LocalDate): Pair<ByteArray, String> {
+        rawImageCalls++
+        rawImageGate?.await()
         if (throwIOException) throw java.io.IOException("Unable to resolve host")
         if (shouldThrow) throw RuntimeException("Unexpected error")
         if (missingDates.contains(date)) throw BauhausHttpException(404, "/api/$date")
-        return byteArrayOf(0) to "image/jpeg"
+        return byteArrayOf(1, 2, 3) to "image/jpeg"
     }
 }
 

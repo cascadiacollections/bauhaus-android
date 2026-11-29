@@ -6,7 +6,6 @@ package com.cascadiacollections.bauhaus
  */
 object CrashReporter {
     fun init(@Suppress("UNUSED_PARAMETER") app: android.app.Application) = Unit
-    fun log(message: String) = Unit
-    fun recordException(throwable: Throwable) = Unit
-    fun setUserId(id: String) = Unit
+    fun log(@Suppress("UNUSED_PARAMETER") message: String) = Unit
+    fun recordException(@Suppress("UNUSED_PARAMETER") throwable: Throwable) = Unit
 }

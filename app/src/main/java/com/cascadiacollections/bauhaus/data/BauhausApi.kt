@@ -246,7 +246,7 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
 
         try {
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful && response.code != HTTP_UNAVAILABLE) {
+                if ((!response.isSuccessful) && (response.code != HTTP_UNAVAILABLE)) {
                     throw BauhausHttpException(response.code, path)
                 }
                 val body = response.body.string()
@@ -322,7 +322,9 @@ internal fun scaleToFit(sourceWidth: Int, sourceHeight: Int, maxWidth: Int, maxH
         maxWidth.toDouble() / sourceWidth,
         maxHeight.toDouble() / sourceHeight
     )
-    if (scale >= 1.0) return sourceWidth to sourceHeight
-    return maxOf(1, (sourceWidth * scale).roundToInt()) to
-        maxOf(1, (sourceHeight * scale).roundToInt())
+    return if (scale >= 1.0) {
+        sourceWidth to sourceHeight
+    } else {
+        maxOf(1, (sourceWidth * scale).roundToInt()) to maxOf(1, (sourceHeight * scale).roundToInt())
+    }
 }
