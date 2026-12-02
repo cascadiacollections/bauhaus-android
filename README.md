@@ -53,8 +53,8 @@ there is no bare `assembleDebug` or `testDebugUnitTest`.
 
 | Flavor | Contents |
 |--------|----------|
-| `foss` | No Google or proprietary dependencies. This is what CI builds, releases, and ships. |
-| `full` | Adds Firebase Crashlytics and Analytics. Not built by CI. |
+| `foss` | No Google or proprietary dependencies. This is what CI builds, releases, and ships. F-Droid builds this flavor too. |
+| `full` | Adds Firebase Crashlytics and Analytics. CI compiles it as a check; it is never released. |
 
 Build types: `debug`, `release`, and `benchmark` (a non-debuggable release used by
 the macrobenchmark module).
@@ -133,6 +133,21 @@ Locally, copy [`keystore.properties.example`](keystore.properties.example) to
 
 In CI the equivalent environment variables take precedence: `KEYSTORE_PATH`,
 `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
+
+## F-Droid
+
+F-Droid builds the `foss` release and signs the APK. Reproduce that build locally
+with the application id suffix from the listing recipe. The suffix installs the
+app as `com.cascadiacollections.bauhaus.foss`, beside the Play application id
+`com.cascadiacollections.bauhaus`:
+
+```bash
+./gradlew assembleFossRelease -Pbauhaus.applicationIdSuffix=.foss
+```
+
+The APK is written under `app/build/outputs/apk/foss/release/`. With no keystore
+configured it is unsigned, as described above. The listing recipe is
+[`fdroid/com.cascadiacollections.bauhaus.foss.yml`](fdroid/com.cascadiacollections.bauhaus.foss.yml).
 
 ## Project Structure
 
