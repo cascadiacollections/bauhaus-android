@@ -31,6 +31,13 @@ claim is true of `foss` and would be false if `full` were ever shipped.
 Flavor-specific source sets: `app/src/foss/` and `app/src/full/` each provide a
 `CrashReporter` with the same API — a no-op and a Crashlytics-backed one.
 
+F-Droid builds that same `foss` release unsigned and signs it. The recipe in
+`fdroid/com.cascadiacollections.bauhaus.foss.yml` passes
+`-Pbauhaus.applicationIdSuffix=.foss`, which installs as
+`com.cascadiacollections.bauhaus.foss` beside the Play app. Play and nightly
+builds keep `com.cascadiacollections.bauhaus` by omitting that property. Do not
+add a second flavor, a shared package id, or a reproducible-build setup for it.
+
 ## The UTC-date contract (read before touching dates)
 
 The service keys every artwork by **UTC** date and publishes at 04:00 UTC.
