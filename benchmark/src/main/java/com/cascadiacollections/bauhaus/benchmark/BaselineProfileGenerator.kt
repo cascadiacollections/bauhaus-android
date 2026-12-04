@@ -29,7 +29,7 @@ class BaselineProfileGenerator {
     val rule = BaselineProfileRule()
 
     @Test
-    fun generate() = rule.collect(packageName = "com.cascadiacollections.bauhaus") {
+    fun generate() = rule.collect(packageName = targetPackage) {
         pressHome()
         startActivityAndWait()
 
