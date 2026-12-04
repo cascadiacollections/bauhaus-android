@@ -4,7 +4,7 @@ wireSecurity = "7.1.2"
 agp = "9.6.0-alpha07"
 # benchmark-common 1.5.0 is built against Wire 6; keep its patched minimum on 6.x.
 wireBenchmark = "6.4.7"
-macrobenchmark = "1.5.0"
+macrobenchmark = "1.6.0-alpha03"
 profileinstaller = "1.4.1"
 uiautomator = "2.4.1"
 testRunner = "1.7.0"

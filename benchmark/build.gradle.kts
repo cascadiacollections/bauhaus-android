@@ -12,7 +12,14 @@ android {
 
     defaultConfig {
         minSdk = libs.versions.minSdk.get().toInt()
-        testInstrumentationRunner = "androidx.benchmark.junit4.AndroidBenchmarkRunner"
+        // foss is the flavor that ships; without a choice the build cannot pick one.
+        missingDimensionStrategy("mode", "foss")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // The app's package for this build: the same suffix property :app reads, so
+        // -Pbauhaus.applicationIdSuffix=.foss benchmarks a copy that installs beside
+        // the phone's own app instead of over it. See docs/benchmarks.md.
+        testInstrumentationRunnerArguments["bauhausPackage"] = "com.cascadiacollections.bauhaus" +
+            providers.gradleProperty("bauhaus.applicationIdSuffix").orElse("").get()
     }
 
     buildTypes {
