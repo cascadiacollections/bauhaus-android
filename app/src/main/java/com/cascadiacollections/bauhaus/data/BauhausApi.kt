@@ -13,7 +13,16 @@ import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-private val json = Json { ignoreUnknownKeys = true }
+/**
+ * `coerceInputValues` turns an explicit JSON `null` in a non-null field into that
+ * field's default. The pipeline copies upstream values through as they come, and
+ * the Art Institute of Chicago source has `null` dates and titles; without this a
+ * single null failed the whole document.
+ */
+private val json = Json {
+    ignoreUnknownKeys = true
+    coerceInputValues = true
+}
 
 /** Image format negotiation header shared by [BauhausApi] and [HttpModule]. */
 internal const val IMAGE_ACCEPT_HEADER = "image/avif, image/webp, image/jpeg"
@@ -72,8 +81,8 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
     }
 
     /**
-     * Fetches today's artwork as a [Bitmap], optionally downsampled to fit
-     * within [maxWidth] x [maxHeight] pixels.
+     * Fetches today's artwork as a [Bitmap], optionally downsampled to the
+     * smallest size that still covers [maxWidth] x [maxHeight] pixels.
      *
      * Downsampling prevents OOM on high-resolution source images and reduces
      * memory pressure — especially important in the background [WallpaperWorker][com.cascadiacollections.bauhaus.worker.WallpaperWorker]
@@ -81,7 +90,7 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
      *
      * @param maxWidth  Target width in pixels (0 = no downsampling).
      * @param maxHeight Target height in pixels (0 = no downsampling).
-     * @return Decoded bitmap, sized to fit within the requested bounds.
+     * @return Decoded bitmap, sized to cover the requested bounds (see [scaleToCover]).
      * @throws BauhausDecodeException if the response is not a decodable image.
      */
     override suspend fun fetchTodayImage(maxWidth: Int, maxHeight: Int): Bitmap = fetchImageForPath(
@@ -265,16 +274,14 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
 }
 
 /**
- * Decodes [bytes] into a [Bitmap], scaled to fit [maxWidth] x [maxHeight] when
- * both are > 0.
+ * Decodes [bytes] into a [Bitmap], scaled down to just cover [maxWidth] x
+ * [maxHeight] when both are > 0 (see [scaleToCover]).
  *
  * Uses [ImageDecoder] rather than [android.graphics.BitmapFactory] for three reasons that all
  * matter for artwork destined to become a wallpaper:
  *
  * - **Exact scaling.** `BitmapFactory.inSampleSize` only halves, so the result
- *   landed anywhere between 1x and 2x the requested size — and because the old
- *   loop required *both* axes to still exceed the target, a landscape source
- *   against a portrait target was not downsampled at all.
+ *   landed anywhere between 1x and 2x the requested size.
  *   [ImageDecoder.setTargetSize] scales to the size actually asked for.
  * - **Colour depth.** The previous decode forced `RGB_565`, which is 16-bit and
  *   bands visibly across the flat fields and gradients this artwork is made of.
@@ -297,7 +304,7 @@ private fun decodeSampled(endpoint: String, bytes: ByteArray, maxWidth: Int, max
         ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             if (maxWidth > 0 && maxHeight > 0) {
-                val (targetWidth, targetHeight) = scaleToFit(
+                val (targetWidth, targetHeight) = scaleToCover(
                     sourceWidth = info.size.width,
                     sourceHeight = info.size.height,
                     maxWidth = maxWidth,
@@ -312,13 +319,19 @@ private fun decodeSampled(endpoint: String, bytes: ByteArray, maxWidth: Int, max
 }
 
 /**
- * Largest size that fits inside [maxWidth] x [maxHeight] without changing the
- * source aspect ratio. Never upscales — a source smaller than the target is
+ * Smallest size that still covers [maxWidth] x [maxHeight], keeping the source
+ * aspect ratio. Never upscales — a source that does not cover the target is
  * returned at its own size, because inventing pixels only costs memory.
+ *
+ * Cover, not fit: [WallpaperManager][android.app.WallpaperManager] scales a
+ * bitmap until it fills the screen and crops the overflow. A bitmap that only
+ * fits inside the target is stretched back up by the system. A 3995x2303
+ * artwork fitted into a 1080x2400 phone was 1080x623, so the wallpaper was 623
+ * rows stretched across 2400.
  */
-internal fun scaleToFit(sourceWidth: Int, sourceHeight: Int, maxWidth: Int, maxHeight: Int): Pair<Int, Int> {
+internal fun scaleToCover(sourceWidth: Int, sourceHeight: Int, maxWidth: Int, maxHeight: Int): Pair<Int, Int> {
     if (sourceWidth <= 0 || sourceHeight <= 0) return maxWidth to maxHeight
-    val scale = minOf(
+    val scale = maxOf(
         maxWidth.toDouble() / sourceWidth,
         maxHeight.toDouble() / sourceHeight
     )

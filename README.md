@@ -164,8 +164,11 @@ get wrong:
 - **Artwork is keyed by UTC date**, published at 04:00 UTC. The device clock names
   a different day than the service does for part of every day, so the app never
   calls `LocalDate.now()`. It seeds from `serviceToday()` and then anchors to the
-  `date` the service itself returns in `/api/today.json`. See
-  [`ServiceCalendar.kt`](app/src/main/java/com/cascadiacollections/bauhaus/data/ServiceCalendar.kt).
+  publish day the service itself returns in `/api/today.json`: `published_date`,
+  falling back to the UTC day of `generated_at`. The `date` field is the
+  artwork's own date (`"ca. 1750"`), not the publish day. See
+  [`ServiceCalendar.kt`](app/src/main/java/com/cascadiacollections/bauhaus/data/ServiceCalendar.kt)
+  and `ArtworkMetadata.publishedDate`.
 - **Image responses `Vary: Accept`.** Every image request must carry the same
   `Accept` header or Coil and the API layer cache-miss each other and double the
   request count. An OkHttp interceptor enforces this — see
