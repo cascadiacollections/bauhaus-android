@@ -412,6 +412,9 @@ class BauhausViewModel(
     private suspend fun fetchLatestMetadata(): Pair<LocalDate, ArtworkMetadata> {
         val metadata = api.fetchTodayMetadata()
         val published = metadata.publishedDate
+        // Cached before re-anchoring, so a rebase that moves the visible page to
+        // this day finds its metadata instead of fetching it again.
+        published?.let { metadataByDate[it] = metadata }
         val confirmed = _uiState.value.latestDateStatus == LatestDateStatus.CONFIRMED
         when {
             published == null -> _uiState.update { it.copy(latestDateStatus = it.latestDateStatus.settled()) }
@@ -481,6 +484,13 @@ class BauhausViewModel(
      * rather than the clock's guess. Once they have paged or jumped, only
      * [UiState.latestDate] moves — silently yanking the visible page out from
      * under them would be worse than a one-day-off label.
+     *
+     * The exception is a move *backwards*. Pages newer than [latest] were built
+     * from the clock's guess — a pager restored after process death is rebuilt
+     * down from [serviceToday], which before the day's publish names a day the
+     * service does not have. Such a page can only 404, and Coil keeps that 404
+     * under the day's immutable cache key, so it is dropped; a visible page among
+     * them moves to [latest].
      */
     private fun rebaseToLatest(latest: LocalDate) {
         if (latest == anchorDate) {
@@ -491,21 +501,48 @@ class BauhausViewModel(
         anchorDate = latest
 
         val untouched = allBrowsableDates == listOf(previous)
+        val movedBack = latest.isBefore(previous)
         if (untouched) {
             allBrowsableDates = listOf(latest)
+        } else if (movedBack) {
+            allBrowsableDates = listOf(latest) + allBrowsableDates.filter { it.isBefore(latest) }
         }
-        _uiState.update { state ->
-            if (untouched && state.availableDates == listOf(previous)) {
-                state.copy(
+        val cached = metadataByDate[latest]
+        val visibleBefore = _uiState.value.visibleDate
+        val updated = _uiState.updateAndGet { state ->
+            when {
+                untouched && state.availableDates == listOf(previous) -> state.copy(
                     latestDate = latest,
                     latestDateStatus = LatestDateStatus.CONFIRMED,
                     availableDates = listOf(latest),
                     visibleDate = latest,
                     isFavorite = latest in state.favoriteDates
                 )
-            } else {
-                state.copy(latestDate = latest, latestDateStatus = LatestDateStatus.CONFIRMED)
+
+                movedBack && !state.showFavoritesOnly -> {
+                    val confirmed = state.copy(
+                        latestDate = latest,
+                        latestDateStatus = LatestDateStatus.CONFIRMED,
+                        availableDates = allBrowsableDates
+                    )
+                    if (state.visibleDate.isAfter(latest)) {
+                        confirmed.copy(
+                            visibleDate = latest,
+                            metadata = cached,
+                            isMetadataLoading = cached == null,
+                            metadataLoadFailed = false,
+                            isFavorite = latest in state.favoriteDates
+                        )
+                    } else {
+                        confirmed
+                    }
+                }
+
+                else -> state.copy(latestDate = latest, latestDateStatus = LatestDateStatus.CONFIRMED)
             }
+        }
+        if (movedBack && cached == null && visibleBefore.isAfter(latest) && updated.visibleDate == latest) {
+            loadMetadataForDate(latest)
         }
     }
 
@@ -756,7 +793,11 @@ class BauhausViewModel(
 
     fun shareCurrentArtwork() {
         val snapshot = _uiState.value
-        val path = if (snapshot.visibleDate == anchorDate) {
+        // A confirmed day links its own immutable URL. /api/today changes daily, so
+        // a link to it shows tomorrow's artwork beside today's title.
+        val path = if (snapshot.visibleDate == anchorDate &&
+            snapshot.latestDateStatus != LatestDateStatus.CONFIRMED
+        ) {
             "/api/today"
         } else {
             BauhausApi.imagePath(snapshot.visibleDate)

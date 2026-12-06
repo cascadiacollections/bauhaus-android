@@ -7,6 +7,7 @@ import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
 import assertk.assertions.isGreaterThanOrEqualTo
 import assertk.assertions.isInstanceOf
+import assertk.assertions.isNull
 import assertk.assertions.isTrue
 import assertk.assertions.prop
 import java.io.IOException
@@ -26,39 +27,40 @@ class BauhausApiTest {
     // ── decode sizing ────────────────────────────────────────────────────────
 
     @Test
-    fun `scaleToFit fits a landscape source into a portrait target`() {
-        // The old power-of-two path left this case at full size, because it
-        // required both axes to still exceed the target before halving.
-        assertThat(scaleToFit(3000, 2000, 1080, 2400)).isEqualTo(1080 to 720)
+    fun `a landscape artwork still covers a portrait screen`() {
+        // 2026-12-06's artwork is 3995x2303. WallpaperManager scales a bitmap to
+        // fill the screen, so fitting it inside 1080x2400 (1080x623) had the
+        // system stretch 623 rows across 2400: a 3.85x upscale. Its 2303 rows
+        // fall short of covering 2400 already, so none may be thrown away.
+        assertThat(scaleToCover(3995, 2303, 1080, 2400)).isEqualTo(3995 to 2303)
     }
 
     @Test
-    fun `scaleToFit fits a portrait source into a portrait target`() {
-        assertThat(scaleToFit(2160, 3840, 1080, 2400)).isEqualTo(1080 to 1920)
+    fun `scaleToCover shrinks a large source to just cover the target`() {
+        assertThat(scaleToCover(4000, 3000, 1000, 1000)).isEqualTo(1333 to 1000)
+        assertThat(scaleToCover(6000, 3000, 1080, 1080)).isEqualTo(2160 to 1080)
     }
 
     @Test
-    fun `scaleToFit preserves aspect ratio`() {
-        val (width, height) = scaleToFit(4000, 3000, 1000, 1000)
-        assertThat(width).isEqualTo(1000)
-        assertThat(height).isEqualTo(750)
+    fun `scaleToCover fits a portrait source to a portrait target`() {
+        assertThat(scaleToCover(2160, 3840, 1080, 2400)).isEqualTo(1350 to 2400)
     }
 
     @Test
-    fun `scaleToFit never upscales a source smaller than the target`() {
-        assertThat(scaleToFit(800, 600, 1080, 2400)).isEqualTo(800 to 600)
+    fun `scaleToCover never upscales a source smaller than the target`() {
+        assertThat(scaleToCover(800, 600, 1080, 2400)).isEqualTo(800 to 600)
     }
 
     @Test
-    fun `scaleToFit does not collapse an extreme ratio to zero`() {
-        val (width, height) = scaleToFit(10_000, 5, 100, 100)
+    fun `scaleToCover does not collapse an extreme ratio to zero`() {
+        val (width, height) = scaleToCover(5, 10_000, 1, 100)
         assertThat(width).isGreaterThanOrEqualTo(1)
         assertThat(height).isGreaterThanOrEqualTo(1)
     }
 
     @Test
-    fun `scaleToFit falls back to the target for a degenerate source`() {
-        assertThat(scaleToFit(0, 0, 1080, 2400)).isEqualTo(1080 to 2400)
+    fun `scaleToCover falls back to the target for a degenerate source`() {
+        assertThat(scaleToCover(0, 0, 1080, 2400)).isEqualTo(1080 to 2400)
     }
 
     @Test
@@ -69,6 +71,30 @@ class BauhausApiTest {
 
         assertThat(metadata.title).isEqualTo("Composition VIII")
         assertThat(metadata.artist).isEqualTo("Kandinsky")
+    }
+
+    @Test
+    fun `explicit nulls in metadata decode to the field defaults`() = runTest {
+        // The Art Institute of Chicago source copies `date_display` and `title`
+        // through as JSON null when the collection has none. A null is not a
+        // missing key, so the defaults did not apply and the whole day failed
+        // to decode: no metadata in the app, and Result.failure in the worker.
+        val api = BauhausApi(
+            clientResponding(
+                200,
+                """
+                {"title":null,"artist":"Unknown artist","date":null,"source":"artic",
+                 "published_date":"2026-12-06","variants":[{"type":"stylized","width":null}]}
+                """.trimIndent()
+            )
+        )
+
+        val metadata = api.fetchTodayMetadata()
+
+        assertThat(metadata.title).isEqualTo("")
+        assertThat(metadata.date).isEqualTo("")
+        assertThat(metadata.publishedDate).isEqualTo(LocalDate.of(2026, 12, 6))
+        assertThat(metadata.aspectRatio).isNull()
     }
 
     @Test
