@@ -506,6 +506,10 @@ private fun ArtworkPreviewCard(
 
         HorizontalPager(
             state = pagerState,
+            // Keyed by day, so a page added at the newest end after a refresh
+            // keeps the page on screen where it is instead of shifting it by
+            // one index for a frame before the scroll effect catches up.
+            key = { page -> uiState.availableDates[page].toEpochDay() },
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(aspectRatio)
