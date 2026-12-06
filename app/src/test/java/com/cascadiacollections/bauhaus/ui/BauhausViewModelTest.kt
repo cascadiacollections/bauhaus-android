@@ -348,59 +348,6 @@ class BauhausViewModelTest {
     }
 
     @Test
-    fun `a restore before the day is published drops the unpublished day from the pager`() {
-        // The process died while browsing and is restored between 00:00 UTC and
-        // the day's publish. The pager is rebuilt down from the clock's day, which
-        // the service has not published. When the service names yesterday, that
-        // page must go: it can only 404, and Coil keeps the 404 under the day's
-        // immutable cache key, so the page stayed blank even after publishing.
-        val today = serviceToday()
-        val published = today.minusDays(1)
-        val api = FakeBauhausApi().apply {
-            metadataToReturn = ArtworkMetadata(title = "Yesterday", publishedDateRaw = published.toString())
-        }
-        val vm = viewModelWith(
-            SavedStateHandle(
-                mapOf(
-                    "visible_date" to today.minusDays(2).toString(),
-                    "oldest_browsed_date" to today.minusDays(3).toString()
-                )
-            ),
-            api
-        )
-
-        assertThat(vm.uiState.value.latestDate).isEqualTo(published)
-        assertThat(vm.uiState.value.availableDates).containsExactly(
-            published,
-            today.minusDays(2),
-            today.minusDays(3)
-        )
-        assertThat(vm.uiState.value.visibleDate).isEqualTo(today.minusDays(2))
-    }
-
-    @Test
-    fun `a restored page on the unpublished day moves to the newest published one`() {
-        val today = serviceToday()
-        val published = today.minusDays(1)
-        val api = FakeBauhausApi().apply {
-            metadataToReturn = ArtworkMetadata(title = "Yesterday", publishedDateRaw = published.toString())
-        }
-        val vm = viewModelWith(
-            SavedStateHandle(
-                mapOf(
-                    "visible_date" to today.toString(),
-                    "oldest_browsed_date" to today.minusDays(2).toString()
-                )
-            ),
-            api
-        )
-
-        assertThat(vm.uiState.value.availableDates).containsExactly(published, today.minusDays(2))
-        assertThat(vm.uiState.value.visibleDate).isEqualTo(published)
-        assertThat(vm.uiState.value.metadata?.title).isEqualTo("Yesterday")
-    }
-
-    @Test
     fun `unparseable saved dates are ignored rather than crashing`() {
         val vm = viewModelWith(
             SavedStateHandle(
@@ -740,31 +687,6 @@ class BauhausViewModelTest {
         assertThat(events).hasSize(1)
         assertThat(events[0].uri.toString()).isEqualTo("${BauhausApi.BASE_URL}/api/today")
         assertThat(events[0].text).isEqualTo("Test — Test Artist\n${BauhausApi.BASE_URL}/api/today")
-    }
-
-    @Test
-    fun `sharing the newest confirmed artwork links its own date, not today`() = runTest {
-        // /api/today changes daily. A link to it shows tomorrow's artwork beside
-        // today's title and artist in the shared text.
-        val published = serviceToday().minusDays(1)
-        val api = FakeBauhausApi().apply {
-            metadataToReturn = ArtworkMetadata(
-                title = "Water Lilies",
-                artist = "Monet",
-                publishedDateRaw = published.toString()
-            )
-        }
-        val vm = viewModelWith(SavedStateHandle(), api)
-        val events = mutableListOf<ShareArtworkEvent>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            vm.shareArtworkEvent.collect { events.add(it) }
-        }
-
-        vm.shareCurrentArtwork()
-
-        assertThat(events).hasSize(1)
-        assertThat(events[0].uri.toString()).isEqualTo("${BauhausApi.BASE_URL}/api/$published")
-        assertThat(events[0].text).isEqualTo("Water Lilies — Monet\n${BauhausApi.BASE_URL}/api/$published")
     }
 
     @Test

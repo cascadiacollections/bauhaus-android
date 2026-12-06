@@ -541,7 +541,10 @@ class BauhausViewModel(
                 else -> state.copy(latestDate = latest, latestDateStatus = LatestDateStatus.CONFIRMED)
             }
         }
-        if (movedBack && cached == null && visibleBefore.isAfter(latest) && updated.visibleDate == latest) {
+        // Only a page moved here by this rebase needs loading; one already on
+        // [latest] has its own load in flight or done.
+        val movedToLatest = visibleBefore.isAfter(latest) && updated.visibleDate == latest
+        if (movedToLatest && cached == null) {
             loadMetadataForDate(latest)
         }
     }
