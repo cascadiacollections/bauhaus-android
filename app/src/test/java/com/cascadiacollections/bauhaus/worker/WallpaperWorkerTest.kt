@@ -17,6 +17,7 @@ import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
 import assertk.assertions.isTrue
+import com.cascadiacollections.bauhaus.WallpaperScheduler
 import com.cascadiacollections.bauhaus.data.ArchiveIndexPage
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
 import com.cascadiacollections.bauhaus.data.BauhausApiClient
@@ -29,7 +30,11 @@ import com.cascadiacollections.bauhaus.data.WallpaperSetter
 import com.cascadiacollections.bauhaus.data.WallpaperTarget
 import com.cascadiacollections.bauhaus.data.serviceToday
 import java.io.IOException
+import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
@@ -193,6 +198,141 @@ class WallpaperWorkerTest {
         assertThat(settings.lastUpdatedValue).isEqualTo("2000-01-01")
     }
 
+    // ── catching a missed day ────────────────────────────────────────────────
+
+    @Test
+    fun `a daily run that drifted before the publish schedules one catch-up and a re-phase`() = runTest {
+        // The daily job has crept from 04:30 to 02:00 UTC: it finds yesterday's
+        // artwork, already applied, as the newest.
+        val scheduler = RecordingScheduler()
+        val api = FakeApi(publishedDate = YESTERDAY)
+        val settings = FakeSettings(lastUpdated = YESTERDAY.toString())
+
+        val result = buildWorker(settings, api, scheduler = scheduler, now = at("02:00")).doWork()
+
+        assertThat(result).isEqualTo(ListenableWorker.Result.success())
+        assertThat(scheduler.catchUps).containsExactly(Duration.ofMinutes(150) to true)
+        assertThat(scheduler.rephases).isEqualTo(0)
+    }
+
+    @Test
+    fun `the catch-up after drift applies the day and re-phases the daily job once`() = runTest {
+        val scheduler = RecordingScheduler()
+        val api = FakeApi(publishedDate = YESTERDAY)
+        val settings = FakeSettings(lastUpdated = YESTERDAY.toString())
+        buildWorker(settings, api, scheduler = scheduler, now = at("02:00")).doWork()
+
+        // Published at 04:10; the catch-up runs at 04:30.
+        api.publishedDate = TODAY
+        val result = buildWorker(
+            settings,
+            api,
+            scheduler = scheduler,
+            now = at("04:30"),
+            catchUp = true,
+            rephase = true
+        ).doWork()
+
+        assertThat(result).isEqualTo(ListenableWorker.Result.success())
+        assertThat(settings.lastUpdatedValue).isEqualTo(TODAY.toString())
+        assertThat(scheduler.rephases).isEqualTo(1)
+        assertThat(scheduler.catchUps).hasSize(1)
+    }
+
+    @Test
+    fun `a late publish is retried a bounded number of times, then left to the next daily run`() = runTest {
+        // The catch-up at 04:30 still finds yesterday's artwork, and so does every retry.
+        val scheduler = RecordingScheduler()
+        val api = FakeApi(publishedDate = YESTERDAY)
+        val settings = FakeSettings(lastUpdated = YESTERDAY.toString())
+
+        val results = (0 until 3).map { attempt ->
+            buildWorker(
+                settings,
+                api,
+                runAttemptCount = attempt,
+                scheduler = scheduler,
+                now = at("04:30").plus(Duration.ofMinutes(30L * attempt)),
+                catchUp = true,
+                rephase = true
+            ).doWork()
+        }
+
+        assertThat(results).containsExactly(
+            ListenableWorker.Result.retry(),
+            ListenableWorker.Result.retry(),
+            ListenableWorker.Result.success()
+        )
+        // No new catch-up from a catch-up, and the re-phase only on the first attempt.
+        assertThat(scheduler.catchUps).isEmpty()
+        assertThat(scheduler.rephases).isEqualTo(1)
+        assertThat(api.imageDates).isEmpty()
+    }
+
+    @Test
+    fun `a daily run after 04-30 that finds a late publish catches up soon without re-phasing`() = runTest {
+        val scheduler = RecordingScheduler()
+        val settings = FakeSettings(lastUpdated = YESTERDAY.toString())
+
+        buildWorker(settings, FakeApi(publishedDate = YESTERDAY), scheduler = scheduler, now = at("05:00")).doWork()
+
+        assertThat(scheduler.catchUps).containsExactly(Duration.ofMinutes(30) to false)
+    }
+
+    @Test
+    fun `a daily run after the publish schedules nothing`() = runTest {
+        val scheduler = RecordingScheduler()
+        val settings = FakeSettings(lastUpdated = YESTERDAY.toString())
+
+        val result = buildWorker(settings, FakeApi(publishedDate = TODAY), scheduler = scheduler, now = at("04:35"))
+            .doWork()
+
+        assertThat(result).isEqualTo(ListenableWorker.Result.success())
+        assertThat(settings.lastUpdatedValue).isEqualTo(TODAY.toString())
+        assertThat(scheduler.catchUps).isEmpty()
+        assertThat(scheduler.rephases).isEqualTo(0)
+    }
+
+    @Test
+    fun `a daily run that applies yesterday's artwork before the publish still catches up`() = runTest {
+        val scheduler = RecordingScheduler()
+        val settings = FakeSettings(lastUpdated = TODAY.minusDays(2).toString())
+
+        buildWorker(settings, FakeApi(publishedDate = YESTERDAY), scheduler = scheduler, now = at("01:00")).doWork()
+
+        assertThat(settings.lastUpdatedValue).isEqualTo(YESTERDAY.toString())
+        assertThat(scheduler.catchUps).containsExactly(Duration.ofMinutes(210) to true)
+    }
+
+    @Test
+    fun `a user-initiated run before the publish schedules no catch-up`() = runTest {
+        val scheduler = RecordingScheduler()
+        val settings = FakeSettings(lastUpdated = YESTERDAY.toString())
+
+        buildWorker(
+            settings,
+            FakeApi(publishedDate = YESTERDAY),
+            scheduler = scheduler,
+            now = at("02:00"),
+            userInitiated = true
+        ).doWork()
+
+        assertThat(scheduler.catchUps).isEmpty()
+    }
+
+    @Test
+    fun `no catch-up or re-phase once daily updates are turned off`() = runTest {
+        val scheduler = RecordingScheduler()
+        val settings = FakeSettings(lastUpdated = YESTERDAY.toString(), schedulingEnabled = false)
+        val api = FakeApi(publishedDate = YESTERDAY)
+
+        buildWorker(settings, api, scheduler = scheduler, now = at("02:00")).doWork()
+        buildWorker(settings, api, scheduler = scheduler, now = at("04:30"), catchUp = true, rephase = true).doWork()
+
+        assertThat(scheduler.catchUps).isEmpty()
+        assertThat(scheduler.rephases).isEqualTo(0)
+    }
+
     // ── failure classification ───────────────────────────────────────────────
 
     @Test
@@ -246,6 +386,21 @@ class WallpaperWorkerTest {
         assertThat(postedNotifications()).hasSize(1)
     }
 
+    private class RecordingScheduler : WallpaperScheduler {
+        val catchUps = mutableListOf<Pair<Duration, Boolean>>()
+        var rephases = 0
+
+        override fun scheduleDaily() = Unit
+        override fun cancelDaily() = Unit
+        override fun requestImmediateUpdate() = Unit
+        override fun scheduleCatchUp(delay: Duration, rephase: Boolean) {
+            catchUps += delay to rephase
+        }
+        override fun rephaseDaily() {
+            rephases++
+        }
+    }
+
     private class RecordingSetter : WallpaperSetter {
         var calls = 0
 
@@ -264,9 +419,14 @@ class WallpaperWorkerTest {
         api: BauhausApiClient,
         runAttemptCount: Int = 0,
         userInitiated: Boolean = false,
-        wallpaperSetter: WallpaperSetter = RecordingSetter()
+        wallpaperSetter: WallpaperSetter = RecordingSetter(),
+        scheduler: WallpaperScheduler = RecordingScheduler(),
+        now: Instant? = null,
+        catchUp: Boolean = false,
+        rephase: Boolean = false
     ): WallpaperWorker {
-        val dependencies = WallpaperWorker.Dependencies(settings, api, wallpaperSetter)
+        val clock = now?.let { Clock.fixed(it, ZoneOffset.UTC) } ?: Clock.systemUTC()
+        val dependencies = WallpaperWorker.Dependencies(settings, api, scheduler, wallpaperSetter, clock)
         val factory = object : WorkerFactory() {
             override fun createWorker(
                 appContext: Context,
@@ -283,16 +443,22 @@ class WallpaperWorkerTest {
         return TestListenableWorkerBuilder<WallpaperWorker>(testContext)
             .setWorkerFactory(factory)
             .setRunAttemptCount(runAttemptCount)
-            .setInputData(workDataOf(WallpaperWorker.KEY_USER_INITIATED to userInitiated))
+            .setInputData(
+                workDataOf(
+                    WallpaperWorker.KEY_USER_INITIATED to userInitiated,
+                    WallpaperWorker.KEY_CATCH_UP to catchUp,
+                    WallpaperWorker.KEY_REPHASE to rephase
+                )
+            )
             .build()
     }
 
-    private class FakeSettings(lastUpdated: String?) : SettingsStore {
+    private class FakeSettings(lastUpdated: String?, schedulingEnabled: Boolean = true) : SettingsStore {
         private val lastUpdatedFlow = MutableStateFlow(lastUpdated)
         val lastUpdatedValue: String? get() = lastUpdatedFlow.value
 
         override val wallpaperTarget: Flow<WallpaperTarget> = MutableStateFlow(WallpaperTarget.BOTH)
-        override val schedulingEnabled: Flow<Boolean> = MutableStateFlow(true)
+        override val schedulingEnabled: Flow<Boolean> = MutableStateFlow(schedulingEnabled)
         override val lastUpdated: Flow<String?> = lastUpdatedFlow
         override val favorites: Flow<Set<String>> = MutableStateFlow(emptySet())
 
@@ -306,6 +472,14 @@ class WallpaperWorkerTest {
         override suspend fun setLastPrefetchedDate(date: String) = Unit
         override suspend fun markFirstRunComplete() = Unit
         override suspend fun toggleFavorite(date: String) = Unit
+    }
+
+    private companion object {
+        val TODAY: LocalDate = LocalDate.parse("2026-12-06")
+        val YESTERDAY: LocalDate = TODAY.minusDays(1)
+
+        /** [TODAY] at [time] UTC. */
+        fun at(time: String): Instant = Instant.parse("${TODAY}T$time:00Z")
     }
 
     /**

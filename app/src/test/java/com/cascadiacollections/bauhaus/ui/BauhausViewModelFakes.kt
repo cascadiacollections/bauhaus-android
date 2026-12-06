@@ -11,6 +11,7 @@ import com.cascadiacollections.bauhaus.data.ServiceHealth
 import com.cascadiacollections.bauhaus.data.SettingsRepository
 import com.cascadiacollections.bauhaus.data.WallpaperSetter
 import com.cascadiacollections.bauhaus.data.WallpaperTarget
+import java.time.Duration
 import java.time.LocalDate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
@@ -169,6 +170,10 @@ internal class FakeWallpaperScheduler : WallpaperScheduler {
     override fun requestImmediateUpdate() {
         immediateRequests++
     }
+
+    override fun scheduleCatchUp(delay: Duration, rephase: Boolean) = Unit
+
+    override fun rephaseDaily() = Unit
 }
 
 internal class FakeSettingsRepository(context: Context) : SettingsRepository(context) {
