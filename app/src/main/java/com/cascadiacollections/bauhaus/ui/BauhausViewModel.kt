@@ -481,9 +481,13 @@ class BauhausViewModel(
      *
      * When the user has not browsed away from the initial page yet, the whole
      * pager is re-seeded so the single visible page carries the service's date
-     * rather than the clock's guess. Once they have paged or jumped, only
-     * [UiState.latestDate] moves — silently yanking the visible page out from
-     * under them would be worse than a one-day-off label.
+     * rather than the clock's guess. Once they have paged or jumped, a newer
+     * [latest] is added as a page at the newest end and the visible page stays
+     * the same *day*: silently yanking it out from under them would be worse
+     * than a page they have yet to swipe to. The pager keys its pages by date,
+     * so the page on screen does not move when the index of its day does. Days
+     * between the old newest and [latest] are filled in from the archive index
+     * ([fillPublishedDaysBetween]).
      *
      * The exception is a move *backwards*. Pages newer than [latest] were built
      * from the clock's guess — a pager restored after process death is rebuilt
@@ -501,12 +505,7 @@ class BauhausViewModel(
         anchorDate = latest
 
         val untouched = allBrowsableDates == listOf(previous)
-        val movedBack = latest.isBefore(previous)
-        if (untouched) {
-            allBrowsableDates = listOf(latest)
-        } else if (movedBack) {
-            allBrowsableDates = listOf(latest) + allBrowsableDates.filter { it.isBefore(latest) }
-        }
+        rebaseBrowsableDates(previous, latest, untouched)
         val cached = metadataByDate[latest]
         val visibleBefore = _uiState.value.visibleDate
         val updated = _uiState.updateAndGet { state ->
@@ -519,7 +518,10 @@ class BauhausViewModel(
                     isFavorite = latest in state.favoriteDates
                 )
 
-                movedBack && !state.showFavoritesOnly -> {
+                // Moved either way after browsing. Forward, the new day is a
+                // new page and the visible day stays put; back, a visible page
+                // on a day the service does not have moves to [latest].
+                !state.showFavoritesOnly -> {
                     val confirmed = state.copy(
                         latestDate = latest,
                         latestDateStatus = LatestDateStatus.CONFIRMED,
@@ -546,6 +548,53 @@ class BauhausViewModel(
         val movedToLatest = visibleBefore.isAfter(latest) && updated.visibleDate == latest
         if (movedToLatest && cached == null) {
             loadMetadataForDate(latest)
+        }
+    }
+
+    /**
+     * Moves [allBrowsableDates] from newest day [previous] to [latest]; see
+     * [rebaseToLatest] for the three cases.
+     */
+    private fun rebaseBrowsableDates(previous: LocalDate, latest: LocalDate, untouched: Boolean) {
+        allBrowsableDates = when {
+            untouched -> listOf(latest)
+            latest.isBefore(previous) -> listOf(latest) + allBrowsableDates.filter { it.isBefore(latest) }
+            else -> listOf(latest) + allBrowsableDates
+        }
+        if (!untouched && previous.plusDays(1).isBefore(latest)) {
+            viewModelScope.launch { fillPublishedDaysBetween(older = previous, newer = latest) }
+        }
+    }
+
+    /**
+     * Adds the days published strictly between [older] and [newer], which are
+     * adjacent pages after the newest date moved forward by more than one day.
+     *
+     * Without this those days would be left out of the pager, and persisted as
+     * days the service never published. Inserted between the two, so the page on
+     * screen keeps its day. A failure leaves the gap; it costs nothing to retry
+     * later, and an error snackbar for a background fill would only confuse.
+     */
+    private suspend fun fillPublishedDaysBetween(older: LocalDate, newer: LocalDate) {
+        archiveMutex.withLock {
+            val between = try {
+                archiveIndex.publishedBetween(from = older.plusDays(1), until = newer)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withLock
+            }
+            val newerIndex = allBrowsableDates.indexOf(newer)
+            // Only while the two are still neighbours: a later rebase may have
+            // rebuilt the list since this was launched.
+            if (between.isEmpty() || newerIndex < 0 || allBrowsableDates.getOrNull(newerIndex + 1) != older) {
+                return@withLock
+            }
+            allBrowsableDates = allBrowsableDates.take(newerIndex + 1) + between +
+                allBrowsableDates.drop(newerIndex + 1)
+            _uiState.update { state ->
+                if (state.showFavoritesOnly) state else state.copy(availableDates = allBrowsableDates)
+            }
         }
     }
 
