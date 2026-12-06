@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.cascadiacollections.bauhaus.AppLogger
+import com.cascadiacollections.bauhaus.WallpaperScheduler
+import com.cascadiacollections.bauhaus.catchUpDelay
 import com.cascadiacollections.bauhaus.data.BauhausApiClient
 import com.cascadiacollections.bauhaus.data.BauhausDecodeException
 import com.cascadiacollections.bauhaus.data.BauhausHttpException
@@ -11,12 +13,15 @@ import com.cascadiacollections.bauhaus.data.SettingsStore
 import com.cascadiacollections.bauhaus.data.SystemWallpaperSetter
 import com.cascadiacollections.bauhaus.data.WallpaperSetter
 import com.cascadiacollections.bauhaus.data.isConnectivityFailure
-import com.cascadiacollections.bauhaus.data.serviceToday
 import com.cascadiacollections.bauhaus.data.wallpaperTargetSize
+import com.cascadiacollections.bauhaus.isBeforeDailyRun
 import com.cascadiacollections.bauhaus.notification.WallpaperNotifier
 import com.cascadiacollections.bauhaus.widget.BauhausAppWidget
 import com.cascadiacollections.bauhaus.widget.WidgetImageStore
+import java.time.Clock
+import java.time.Duration
 import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.first
 
@@ -26,16 +31,33 @@ import kotlinx.coroutines.flow.first
  *
  * ## Scheduling
  *
- * Enqueued by [BauhausApplication][com.cascadiacollections.bauhaus.BauhausApplication] as:
- * - A **periodic** request (24 h interval, 1 h flex window) for daily updates.
- * - A one-time **expedited** request on the very first app launch.
+ * Enqueued by [WallpaperScheduler] as:
+ * - A **periodic** request (24 h interval) for daily updates, first run at
+ *   [DAILY_RUN_TIME_UTC][com.cascadiacollections.bauhaus.DAILY_RUN_TIME_UTC].
+ * - A one-time **expedited** request on the first launch and from the tile.
+ * - A one-time **catch-up** request ([KEY_CATCH_UP]) after a daily run that
+ *   found today's artwork not yet published.
+ *
+ * ## Catching a missed day
+ *
+ * The daily job's time of day drifts later, run by run, and can slip back
+ * before the publish. A daily run that finds the newest published day older
+ * than today asks [WallpaperScheduler.scheduleCatchUp] for one more run: at
+ * the next 04:30 UTC when it ran before then, or a little later when the
+ * publish is just late. When it ran before 04:30 the daily job has drifted, so
+ * the catch-up also re-phases it, once, on its first attempt.
+ *
+ * A catch-up never asks for another catch-up. If it still finds the day
+ * unpublished it returns [Result.retry] (backoff set on the request) until
+ * [MAX_RETRIES] attempts in all, then gives up quietly until the next daily
+ * run. User-initiated runs never schedule a catch-up.
  *
  * ## COGs-conscious skip
  *
  * If `lastUpdated` already matches today's UTC date, the worker short-circuits
  * with [Result.success] — no request at all. This handles the case where the
  * user manually tapped "Set Now" earlier in the day, or the worker runs twice
- * within the flex window.
+ * on the same day.
  *
  * Otherwise it asks `/api/today.json` which day the service is on. When that is
  * the day already applied — the run came before the day's publish — it stops
@@ -84,6 +106,15 @@ class WallpaperWorker(context: Context, params: WorkerParameters, private val de
          * to the daily schedule. Only these runs notify.
          */
         const val KEY_USER_INITIATED = "user_initiated"
+
+        /** Unique name for the catch-up run; at most one is ever pending. */
+        const val CATCH_UP_WORK_NAME = "catch_up_wallpaper"
+
+        /** Input-data flag marking a catch-up run. */
+        const val KEY_CATCH_UP = "catch_up"
+
+        /** Input-data flag: the catch-up should re-phase the daily job. */
+        const val KEY_REPHASE = "rephase"
         private const val MAX_RETRIES = 3
         private val CLIENT_ERRORS = 400..499
     }
@@ -91,13 +122,16 @@ class WallpaperWorker(context: Context, params: WorkerParameters, private val de
     data class Dependencies(
         val settings: SettingsStore,
         val api: BauhausApiClient,
-        val wallpaperSetter: WallpaperSetter = SystemWallpaperSetter
+        val scheduler: WallpaperScheduler,
+        val wallpaperSetter: WallpaperSetter = SystemWallpaperSetter,
+        val clock: Clock = Clock.systemUTC()
     )
 
     override suspend fun doWork(): Result {
         // Only a run the user just asked for gets to interrupt them with a
         // notification. The daily schedule stays silent.
         val userInitiated = inputData.getBoolean(KEY_USER_INITIATED, false)
+        val catchUp = inputData.getBoolean(KEY_CATCH_UP, false)
 
         if (runAttemptCount >= MAX_RETRIES) {
             AppLogger.warn(
@@ -110,14 +144,15 @@ class WallpaperWorker(context: Context, params: WorkerParameters, private val de
         }
 
         val settings = dependencies.settings
+        if (catchUp) rephaseIfAsked()
 
         // Skip if we already set today's wallpaper (e.g. user tapped "Set Now",
-        // or the worker ran twice within the flex window). Saves every request.
+        // or a catch-up already got it). Saves every request.
         //
-        // serviceToday() rather than LocalDate.now() so this matches the UTC day
-        // the service keys artwork by — the same calendar the stamp below and the
+        // The UTC date rather than LocalDate.now() so this matches the day the
+        // service keys artwork by — the same calendar the stamp below and the
         // ViewModel's "Set Now" stamp use.
-        val today = serviceToday()
+        val today = dependencies.clock.instant().atOffset(ZoneOffset.UTC).toLocalDate()
         val lastUpdated = settings.lastUpdated.first()
         if (lastUpdated == today.toString()) {
             AppLogger.info(
@@ -145,12 +180,12 @@ class WallpaperWorker(context: Context, params: WorkerParameters, private val de
                     "Newest artwork ($publishedDate) is already set; today's is not published yet"
                 )
                 if (userInitiated) WallpaperNotifier.clear(applicationContext)
-                return Result.success()
+                return afterStaleCheck(publishedDate, userInitiated, catchUp)
             }
 
             applyNewest(publishedDate)
             if (userInitiated) WallpaperNotifier.clear(applicationContext)
-            Result.success()
+            afterStaleCheck(publishedDate, userInitiated, catchUp)
         } catch (e: CancellationException) {
             // WorkManager stopped us. Not a failure, and reporting it as one would
             // both retry pointlessly and file a non-bug with the crash reporter.
@@ -159,6 +194,65 @@ class WallpaperWorker(context: Context, params: WorkerParameters, private val de
         } catch (e: Exception) {
             onFailure(e, userInitiated)
         }
+    }
+
+    /**
+     * Re-phases the daily job when this catch-up was asked to, on its first
+     * attempt only. The daily job that asked ran before the publish, so it has
+     * drifted. This happens here rather than in that run: re-enqueuing the
+     * daily job from inside its own run would cancel the run.
+     */
+    private suspend fun rephaseIfAsked() {
+        val asked = runAttemptCount == 0 && inputData.getBoolean(KEY_REPHASE, false)
+        if (asked && dependencies.settings.schedulingEnabled.first()) {
+            dependencies.scheduler.rephaseDaily()
+            AppLogger.info(TAG, AppLogger.Event("worker_rephase"), "Re-phased the daily job after drift")
+        }
+    }
+
+    /**
+     * The result of a run that got [publishedDate] as the newest day. When that
+     * day is older than today, a catch-up retries within its bounded attempts
+     * and any other daily run asks for a catch-up. See "Catching a missed day".
+     */
+    private suspend fun afterStaleCheck(publishedDate: LocalDate?, userInitiated: Boolean, catchUp: Boolean): Result {
+        val now = dependencies.clock.instant()
+        val delay = publishedDate?.let { catchUpDelay(now, it) }
+        return when {
+            delay == null -> Result.success()
+
+            catchUp -> retryCatchUp(publishedDate)
+
+            else -> {
+                if (!userInitiated && dependencies.settings.schedulingEnabled.first()) {
+                    requestCatchUp(publishedDate, delay, rephase = isBeforeDailyRun(now))
+                }
+                Result.success()
+            }
+        }
+    }
+
+    private fun retryCatchUp(publishedDate: LocalDate?): Result = if (runAttemptCount + 1 < MAX_RETRIES) {
+        Result.retry()
+    } else {
+        AppLogger.info(
+            TAG,
+            AppLogger.Event("worker_catch_up_give_up", mapOf("date" to "$publishedDate")),
+            "Today's artwork is still not published; waiting for the next daily run"
+        )
+        Result.success()
+    }
+
+    private fun requestCatchUp(publishedDate: LocalDate?, delay: Duration, rephase: Boolean) {
+        dependencies.scheduler.scheduleCatchUp(delay, rephase)
+        AppLogger.info(
+            TAG,
+            AppLogger.Event(
+                "worker_catch_up_scheduled",
+                mapOf("date" to "$publishedDate", "delayMinutes" to "${delay.toMinutes()}", "rephase" to "$rephase")
+            ),
+            "Newest artwork is $publishedDate; catching today up in ${delay.toMinutes()} min"
+        )
     }
 
     /**

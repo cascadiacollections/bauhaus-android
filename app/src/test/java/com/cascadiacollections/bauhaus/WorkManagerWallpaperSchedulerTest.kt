@@ -9,12 +9,15 @@ import androidx.work.WorkManager
 import androidx.work.testing.WorkManagerTestInitHelper
 import assertk.assertThat
 import assertk.assertions.hasSize
+import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNotEqualTo
+import assertk.assertions.isNull
 import com.cascadiacollections.bauhaus.worker.WallpaperWorker
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneOffset
 import org.junit.Before
 import org.junit.Test
@@ -128,6 +131,72 @@ class WorkManagerWallpaperSchedulerTest {
         assertThat(dailyWork()).hasSize(1)
     }
 
+    // ── catch-up ─────────────────────────────────────────────────────────────
+
+    @Test
+    fun `repeated catch-up requests leave a single pending catch-up`() {
+        scheduler.scheduleCatchUp(Duration.ofMinutes(150), rephase = true)
+        scheduler.scheduleCatchUp(Duration.ofMinutes(90), rephase = false)
+
+        val catchUp = catchUpWork().single()
+        assertThat(catchUp.initialDelayMillis).isEqualTo(Duration.ofMinutes(90).toMillis())
+    }
+
+    @Test
+    fun `a catch-up does not disturb the daily schedule`() {
+        scheduler.scheduleDaily()
+        val daily = dailyWork().single().id
+
+        scheduler.scheduleCatchUp(Duration.ofMinutes(150), rephase = true)
+
+        assertThat(dailyWork().single().id).isEqualTo(daily)
+        assertThat(catchUpWork()).hasSize(1)
+    }
+
+    @Test
+    fun `re-phasing replaces the daily job with one at the next 04-30 UTC`() {
+        scheduler.scheduleDaily()
+        val drifted = dailyWork().single().id
+
+        // The catch-up runs just after 04:30, so the next run is tomorrow's.
+        schedulerAt(Instant.parse("2026-12-06T04:31:00Z")).rephaseDaily()
+
+        val rephased = dailyWork().single()
+        assertThat(rephased.id).isNotEqualTo(drifted)
+        assertThat(rephased.initialDelayMillis).isEqualTo(Duration.ofMinutes(23 * 60 + 59).toMillis())
+    }
+
+    @Test
+    fun `turning daily updates off also cancels a pending catch-up`() {
+        scheduler.scheduleDaily()
+        scheduler.scheduleCatchUp(Duration.ofMinutes(150), rephase = true)
+
+        scheduler.cancelDaily()
+
+        assertThat(catchUpWork()).isEmpty()
+    }
+
+    @Test
+    fun `catch-up waits for 04-30 before it and backs off after it`() {
+        val today = LocalDate.parse("2026-12-06")
+        val yesterday = today.minusDays(1)
+
+        assertThat(catchUpDelay(Instant.parse("2026-12-06T00:00:00Z"), yesterday))
+            .isEqualTo(Duration.ofMinutes(270))
+        assertThat(catchUpDelay(Instant.parse("2026-12-06T04:29:00Z"), yesterday))
+            .isEqualTo(Duration.ofMinutes(1))
+        assertThat(catchUpDelay(Instant.parse("2026-12-06T04:30:00Z"), yesterday)).isEqualTo(CATCH_UP_BACKOFF)
+        assertThat(catchUpDelay(Instant.parse("2026-12-06T23:00:00Z"), yesterday)).isEqualTo(CATCH_UP_BACKOFF)
+    }
+
+    @Test
+    fun `no catch-up once today's artwork is the newest`() {
+        val today = LocalDate.parse("2026-12-06")
+
+        assertThat(catchUpDelay(Instant.parse("2026-12-06T02:00:00Z"), today)).isNull()
+        assertThat(catchUpDelay(Instant.parse("2026-12-06T04:35:00Z"), today)).isNull()
+    }
+
     @Test
     fun `delay lands on the next 04-30 UTC from every point of the day`() {
         val day = Instant.parse("2026-12-06T00:00:00Z")
@@ -176,6 +245,11 @@ class WorkManagerWallpaperSchedulerTest {
 
     private fun dailyWork(): List<WorkInfo> = workManager
         .getWorkInfosForUniqueWork(WallpaperWorker.WORK_NAME)
+        .get()
+        .filterNot { it.state.isFinished }
+
+    private fun catchUpWork(): List<WorkInfo> = workManager
+        .getWorkInfosForUniqueWork(WallpaperWorker.CATCH_UP_WORK_NAME)
         .get()
         .filterNot { it.state.isFinished }
 
