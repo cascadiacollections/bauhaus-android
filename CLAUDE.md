@@ -151,9 +151,11 @@ code has deliberate guards worth preserving:
   2026-07-20 through 07-30. So "a later date exists" says nothing about an
   earlier one. The pager learns which days exist from the archive index
   (`GET /api/archive?limit=1000&before=<date>`, read by `data/ArchiveIndex.kt`).
-  One page covers any jump within the two-year limit. What has been read is
-  kept, so paging back costs a request only when it passes what has already
-  been read. Never fall back to probing day by day.
+  One page covers any jump within the two-year per-jump limit. Jumps and swipes
+  together stop at `MAX_BROWSE_DEPTH_DAYS` (ten years) before the newest day,
+  the same bound the restored pager accepts after process death; change them
+  together. What has been read is kept, so paging back costs a request only
+  when it passes what has already been read. Never fall back to probing day by day.
 
 ## Testing
 

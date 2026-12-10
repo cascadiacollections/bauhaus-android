@@ -41,6 +41,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.cascadiacollections.bauhaus.data.safeWebUrl
 import com.cascadiacollections.bauhaus.tile.WallpaperTileService
 import com.cascadiacollections.bauhaus.ui.BauhausViewModel
 import com.cascadiacollections.bauhaus.ui.SettingsScreen
@@ -214,8 +215,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun openExternalUrl(url: String, snackbarHostState: SnackbarHostState, scope: CoroutineScope) {
+        // The metadata links are already filtered; this keeps any other caller
+        // from handing a non-web URI to ACTION_VIEW.
+        val webUrl = safeWebUrl(url).ifEmpty { return }
         try {
-            startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+            startActivity(Intent(Intent.ACTION_VIEW, webUrl.toUri()))
         } catch (_: ActivityNotFoundException) {
             scope.launch {
                 snackbarHostState.showSnackbar(

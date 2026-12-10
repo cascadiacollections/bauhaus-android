@@ -117,15 +117,22 @@ data class ArtworkMetadata(
     val creator: String
         get() = artist.trim().ifBlank { photographer.trim() }
 
-    /** Link to the artwork in the upstream collection, preferring the flat key. */
+    /**
+     * Link to the artwork in the upstream collection, preferring the flat key.
+     * Empty unless it is an absolute http(s) URL ([safeWebUrl]), so the UI hides it.
+     */
     val attributionUrl: String
-        get() = sourceUrl.ifBlank { licenseDetails?.sourceUrl.orEmpty() }
-            .ifBlank { photographerUrl }
-            .trim()
+        get() = safeWebUrl(
+            sourceUrl.ifBlank { licenseDetails?.sourceUrl.orEmpty() }
+                .ifBlank { photographerUrl }
+        )
 
-    /** Link to the licence text, preferring the flat key. */
+    /**
+     * Link to the licence text, preferring the flat key.
+     * Empty unless it is an absolute http(s) URL ([safeWebUrl]), so the UI hides it.
+     */
     val licenseLink: String
-        get() = licenseUrl.ifBlank { licenseDetails?.url.orEmpty() }.trim()
+        get() = safeWebUrl(licenseUrl.ifBlank { licenseDetails?.url.orEmpty() })
 
     /** Human-readable licence name (`CC0-1.0`, `Unsplash License`, …). */
     val licenseLabel: String
@@ -199,4 +206,19 @@ private fun String.toIsoDateOrNull(): LocalDate? =
 /** The UTC calendar day of this ISO-8601 timestamp with offset, or `null` when it is not one. */
 private fun String.toUtcDateOrNull(): LocalDate? = trim().takeIf { it.isNotEmpty() }?.let {
     runCatching { OffsetDateTime.parse(it).withOffsetSameInstant(ZoneOffset.UTC).toLocalDate() }.getOrNull()
+}
+
+private val WEB_URL = Regex("^https?://[^\\s/?#]+(?:[/?#]\\S*)?$", RegexOption.IGNORE_CASE)
+
+/**
+ * [value], trimmed, when it is an absolute `http`/`https` URL with a host; `""` otherwise.
+ *
+ * Metadata links come from upstream collections and are opened with
+ * `ACTION_VIEW`, so a `javascript:`, `file:`, `content:` or `intent:` URL must
+ * never reach an intent (`file:` would also throw `FileUriExposedException`).
+ * This mirrors the service's `safeUrl` in the worker's `feed.ts`.
+ */
+fun safeWebUrl(value: String): String {
+    val trimmed = value.trim()
+    return if (WEB_URL.matches(trimmed)) trimmed else ""
 }
