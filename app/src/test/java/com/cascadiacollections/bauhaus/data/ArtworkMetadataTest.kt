@@ -175,6 +175,38 @@ class ArtworkMetadataTest {
     }
 
     @Test
+    fun `links that are not absolute http URLs are dropped`() {
+        val unsafe = listOf(
+            "javascript:alert(1)",
+            "file:///sdcard/Download/x.html",
+            "content://com.example.provider/x",
+            "intent://scan/#Intent;scheme=zxing;end",
+            "//example.com/relative",
+            "/relative/path",
+            "https://",
+            "ftp://example.com/x",
+            "https://example.com/a b"
+        )
+        for (url in unsafe) {
+            val metadata = ArtworkMetadata(sourceUrl = url, licenseUrl = url)
+
+            assertThat(metadata.attributionUrl, name = url).isEmpty()
+            assertThat(metadata.licenseLink, name = url).isEmpty()
+        }
+    }
+
+    @Test
+    fun `http and https links are kept, trimmed, in any scheme case`() {
+        val metadata = ArtworkMetadata(
+            sourceUrl = "  HTTPS://www.artic.edu/artworks/27992?x=1#top ",
+            licenseUrl = "http://creativecommons.org/publicdomain/zero/1.0/"
+        )
+
+        assertThat(metadata.attributionUrl).isEqualTo("HTTPS://www.artic.edu/artworks/27992?x=1#top")
+        assertThat(metadata.licenseLink).isEqualTo("http://creativecommons.org/publicdomain/zero/1.0/")
+    }
+
+    @Test
     fun `malformed date does not throw`() {
         val metadata = json.decodeFromString<ArtworkMetadata>("""{"date": "not-a-date"}""")
 
