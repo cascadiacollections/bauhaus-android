@@ -104,7 +104,8 @@ data class ShareArtworkEvent(val uri: Uri, val text: String)
  *   resize the card under the user's finger as they swipe.
  * @property visibleDate Currently displayed artwork date in the pager.
  * @property availableDates Ordered list of dates currently browsable in the pager.
- * @property reachedArchiveStart `true` once the oldest page of the archive has been reached.
+ * @property reachedArchiveStart `true` once the pager can grow no older: it holds the
+ *   archive's oldest page, or the oldest day within [BauhausViewModel.MAX_BROWSE_DEPTH_DAYS].
  * @property metadata Loaded metadata for [visibleDate], or `null` while loading/unavailable.
  * @property isMetadataLoading `true` while metadata for [visibleDate] is in flight.
  * @property metadataLoadFailed `true` if loading metadata for [visibleDate] failed.
@@ -177,6 +178,11 @@ class BauhausViewModel(
     private val savedState: SavedStateHandle,
     private val wallpaperSetter: WallpaperSetter = SystemWallpaperSetter
 ) : AndroidViewModel(application) {
+    /**
+     * Most days one jump may add below the oldest loaded page, which keeps a jump
+     * to one archive index read. Repeated jumps and swipes can go further, down to
+     * [MAX_BROWSE_DEPTH_DAYS].
+     */
     private val maxJumpExpansionDays: Long = 730
 
     /**
@@ -436,11 +442,16 @@ class BauhausViewModel(
      * it stays seeded from the clock and corrected by the startup fetch. A
      * restored span that no longer makes sense against it is dropped rather than
      * trusted.
+     *
+     * The span is accepted up to [MAX_BROWSE_DEPTH_DAYS], the same bound
+     * [jumpToDate] and [appendNextOlderDate] keep, so any span the pager could
+     * have reached comes back. The bound also caps this loop and the saved
+     * skipped-dates array.
      */
     private fun restoreBrowsingState() {
         val restoredOldest = savedState.get<String>(KEY_OLDEST_BROWSED_DATE)?.toLocalDateOrNull()
         val span = restoredOldest?.let { ChronoUnit.DAYS.between(it, anchorDate) }
-        if (span != null && span in 0..maxJumpExpansionDays) {
+        if (span != null && span in 0..MAX_BROWSE_DEPTH_DAYS) {
             val skipped = savedState.get<LongArray>(KEY_SKIPPED_DATES)
                 ?.mapTo(HashSet()) { LocalDate.ofEpochDay(it) }
                 .orEmpty()
@@ -641,7 +652,9 @@ class BauhausViewModel(
      * [maxJumpExpansionDays] — and appends only the days that were published.
      * Publishing has gaps, so appending every calendar day in the span would leave
      * pages for days with no artwork that could never load. Metadata for the
-     * appended pages loads lazily as the user reaches them.
+     * appended pages loads lazily as the user reaches them. Dates more than
+     * [MAX_BROWSE_DEPTH_DAYS] before [anchorDate] are refused, so the pager never
+     * holds a span that [restoreBrowsingState] would drop.
      *
      * Everything that reads the pager's extent does so inside [archiveMutex]: an
      * append that lands while this is queued moves the oldest loaded day.
@@ -665,7 +678,9 @@ class BauhausViewModel(
                     return@withLock
                 }
 
-                if (ChronoUnit.DAYS.between(date, oldestLoaded) > maxJumpExpansionDays) {
+                if (ChronoUnit.DAYS.between(date, oldestLoaded) > maxJumpExpansionDays ||
+                    ChronoUnit.DAYS.between(date, anchorDate) > MAX_BROWSE_DEPTH_DAYS
+                ) {
                     _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.error_archive_jump_too_far)))
                     return@withLock
                 }
@@ -1070,7 +1085,9 @@ class BauhausViewModel(
      * 2026), and treating the first missing day as the start of the archive
      * stranded the pager there for good. The index is read a page at a time and
      * kept, so this costs a request only when it reaches past what has been read.
-     * [UiState.reachedArchiveStart] is set only when the index has nothing older.
+     * [UiState.reachedArchiveStart] is set when the index has nothing older, or
+     * when the next older day is more than [MAX_BROWSE_DEPTH_DAYS] before
+     * [anchorDate].
      *
      * Serves one request from [archiveAppendRequests]; because that collection is
      * sequential, appends cannot overlap each other and no "already appending"
@@ -1090,7 +1107,9 @@ class BauhausViewModel(
                 emitError(e, R.string.error_refresh)
                 return@withLock
             }
-            if (nextOlderDate == null) {
+            if (nextOlderDate == null ||
+                ChronoUnit.DAYS.between(nextOlderDate, anchorDate) > MAX_BROWSE_DEPTH_DAYS
+            ) {
                 _uiState.update { it.copy(reachedArchiveStart = true) }
                 return@withLock
             }
@@ -1175,6 +1194,15 @@ class BauhausViewModel(
     }
 
     companion object {
+        /**
+         * How far before [anchorDate] the pager may reach, by any mix of jumps and
+         * swipes. It bounds the restored span, the restore loop, and the saved
+         * skipped-dates array (at most one entry per day, 8 bytes each). The
+         * service's archive starts in 2026, so this is not a limit users meet in
+         * practice for years; it only has to agree everywhere.
+         */
+        internal const val MAX_BROWSE_DEPTH_DAYS = 3_650L
+
         private const val MAX_METADATA_CACHE_SIZE = 256
         private const val HTTP_NOT_FOUND = 404
 
