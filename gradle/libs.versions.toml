@@ -39,8 +39,8 @@ turbine = "1.2.1"
 assertk = "0.28.1"
 versionCatalogUpdate = "1.1.2"
 
-detekt = "2.0.0-alpha.6"
-composeRules = "0.6.8"
+detekt = "2.0.0-alpha.7"
+composeRules = "0.6.10"
 composeLintChecks = "1.6.1"
 [libraries]
 guava-security = { module = "com.google.guava:guava", version.ref = "guavaSecurity" }
