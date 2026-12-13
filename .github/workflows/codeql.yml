@@ -67,6 +67,27 @@ jobs:
           build-mode: manual
           queries: security-extended
 
+      # codeql-action v4.39.6 (CLI 2.27.6, current as of 2026-12-13) aborts extraction
+      # with "Kotlin version 2.5.0 is too recent. CodeQL currently supports versions
+      # below 2.4.30". CLI 2.27.8 was going to add 2.5.0 support and was held back
+      # on 2026-12-08 (github/codeql#23167); the nightly in that window still rejects
+      # 2.5.0. The catalog stays on 2.5.0 for the app. This step rewrites only the
+      # job checkout to 2.4.21, the compiler main built with until #199, so the same
+      # sources still compile and CodeQL can extract them.
+      # TODO: delete this step once a CodeQL bundle extracts Kotlin 2.5.0.
+      - name: Compile CodeQL analysis with Kotlin 2.4.21
+        run: |
+          set -euo pipefail
+          file=gradle/libs.versions.toml
+          if ! grep -q '^kotlin = "2.5.0"$' "$file"; then
+            echo "Expected kotlin = \"2.5.0\" in $file so this job can override it for CodeQL."
+            echo "Update the override, or remove this step once CodeQL supports the catalog's Kotlin."
+            grep '^kotlin = ' "$file" || true
+            exit 1
+          fi
+          sed -i 's/^kotlin = "2.5.0"$/kotlin = "2.4.21"/' "$file"
+          grep -q '^kotlin = "2.4.21"$' "$file"
+
       # Analyze the shipping flavor without Firebase configuration or cached compilation.
       - name: Build FOSS debug for CodeQL
         run: ./gradlew assembleFossDebug --no-daemon --no-build-cache --no-configuration-cache --rerun-tasks
