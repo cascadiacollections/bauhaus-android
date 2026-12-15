@@ -61,8 +61,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -339,6 +343,7 @@ fun SettingsScreen(
                 previewMaxWidth = previewMaxWidth,
                 onArchivePageSelect = onArchivePageSelected,
                 onSaveImage = onSaveImage,
+                onRefresh = onRefresh,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
             Button(
@@ -362,7 +367,8 @@ fun SettingsScreen(
                 metadata = uiState.metadata,
                 isLoading = uiState.isMetadataLoading,
                 loadFailed = uiState.metadataLoadFailed,
-                onOpenUrl = onOpenUrl
+                onOpenUrl = onOpenUrl,
+                onRefresh = onRefresh
             )
 
             WallpaperTargetSelector(
@@ -457,11 +463,13 @@ private fun ArtworkPreviewCard(
     previewMaxWidth: Dp,
     onArchivePageSelect: (Int) -> Unit,
     onSaveImage: () -> Unit,
+    onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
     var artworkCardSize by remember { mutableStateOf(IntSize.Zero) }
     val saveImageLabel = stringResource(R.string.save_image)
+    val refreshLabel = stringResource(R.string.refresh)
     Card(
         modifier = modifier
             .widthIn(max = previewMaxWidth)
@@ -485,6 +493,14 @@ private fun ArtworkPreviewCard(
                     onSaveImage()
                     true
                 }
+                // Pull to refresh is a drag that TalkBack and switch access cannot make,
+                // so refreshing is an action on the artwork too.
+                customActions = listOf(
+                    CustomAccessibilityAction(refreshLabel) {
+                        onRefresh()
+                        true
+                    }
+                )
             }
     ) {
         val visiblePage = uiState.availableDates.indexOf(uiState.visibleDate).coerceAtLeast(0)
@@ -664,7 +680,8 @@ private fun ArtworkMetadataSection(
     metadata: ArtworkMetadata?,
     isLoading: Boolean,
     loadFailed: Boolean,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    onRefresh: () -> Unit
 ) {
     // The loading and failure branches are not decoration: a page whose
     // metadata 404s has nothing to put in this slot, and without them the
@@ -672,15 +689,35 @@ private fun ArtworkMetadataSection(
     // pull-to-refresh rather than a button, because refresh() is rate
     // limited and a button that silently does nothing is worse than none.
     if (metadata == null && (isLoading || loadFailed)) {
-        MetadataStatusCard(isLoading = isLoading)
+        MetadataStatusCard(isLoading = isLoading, onRefresh = onRefresh)
     } else if (metadata != null) {
         ArtworkMetadataCard(metadata = metadata, onOpenUrl = onOpenUrl)
     }
 }
 
+/**
+ * "Loading details…", or the failure and how to retry. One accessibility element, announced
+ * when it changes, and the failure carries the retry as an action: its "Pull down to try
+ * again" is a gesture TalkBack and switch access cannot make.
+ */
 @Composable
-private fun MetadataStatusCard(isLoading: Boolean) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+private fun MetadataStatusCard(isLoading: Boolean, onRefresh: () -> Unit) {
+    val refreshLabel = stringResource(R.string.refresh)
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {
+                liveRegion = LiveRegionMode.Polite
+                if (!isLoading) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(refreshLabel) {
+                            onRefresh()
+                            true
+                        }
+                    )
+                }
+            }
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -814,7 +851,8 @@ private fun WallpaperTargetSelector(
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(
             text = stringResource(R.string.wallpaper_target),
-            style = MaterialTheme.typography.labelLarge
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.semantics { heading() }
         )
 
         SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {

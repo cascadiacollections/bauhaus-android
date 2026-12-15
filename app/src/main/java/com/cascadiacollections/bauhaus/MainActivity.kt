@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.core.net.toUri
@@ -299,7 +300,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun BauhausTopBar(isSavingImage: Boolean, onShareClick: () -> Unit, onSaveClick: () -> Unit) {
     CenterAlignedTopAppBar(
-        title = { Text(stringResource(R.string.app_name)) },
+        // Material's top app bar does not mark its title as a heading.
+        title = { Text(stringResource(R.string.app_name), modifier = Modifier.semantics { heading() }) },
         actions = {
             IconButton(
                 onClick = onShareClick,
