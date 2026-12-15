@@ -17,6 +17,7 @@ import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
 import assertk.assertions.isTrue
+import com.cascadiacollections.bauhaus.CATCH_UP_BACKOFF
 import com.cascadiacollections.bauhaus.WallpaperScheduler
 import com.cascadiacollections.bauhaus.data.ArchiveIndexPage
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
@@ -35,6 +36,8 @@ import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.TimeZone
+import kotlin.random.Random
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
@@ -196,6 +199,91 @@ class WallpaperWorkerTest {
         assertThat(api.todayImageCalls).isEqualTo(1)
         assertThat(setter.calls).isEqualTo(1)
         assertThat(settings.lastUpdatedValue).isEqualTo("2000-01-01")
+    }
+
+    // ── property: every run time, every publish lag ──────────────────────────
+
+    /**
+     * Seeded simulation of one day per case: the previous day's artwork is
+     * applied, the service publishes at a random time from 04:00 UTC (mostly
+     * within 20 minutes, sometimes hours late), and the daily job runs at a
+     * random time of day, in a random device zone. Any catch-up it asks for runs
+     * with WorkManager's exponential backoff.
+     *
+     * Whatever happens, the stamp names the day actually applied, each image is
+     * downloaded at most once, and a publish by 06:00 UTC is always applied the
+     * same day.
+     */
+    @Test
+    fun `every run time and publish lag ends on the newest day, downloaded once`() = runTest {
+        val random = Random(SIMULATION_SEED)
+        val zones = TimeZone.getAvailableIDs().sorted()
+        val originalZone = TimeZone.getDefault()
+        try {
+            repeat(SIMULATED_DAYS) { case ->
+                TimeZone.setDefault(TimeZone.getTimeZone(zones.random(random)))
+                val day = LocalDate.of(2026, 1, 1).plusDays(random.nextLong(0, 3_650))
+                // Mostly within 20 minutes of 04:00 UTC; one day in four, up to six hours late.
+                val maxLagSeconds = if (random.nextInt(4) == 0) 6 * 3_600L else 1_200L
+                val lagSeconds = random.nextLong(0, maxLagSeconds)
+                val simulation = SimulatedDay(
+                    day = day,
+                    publishAt = day.atTime(4, 0).toInstant(ZoneOffset.UTC).plusSeconds(lagSeconds),
+                    dailyAt = day.atStartOfDay(ZoneOffset.UTC).toInstant().plusSeconds(random.nextLong(0, 86_400))
+                )
+                simulation.run()
+                simulation.check("case $case, zone ${TimeZone.getDefault().id}")
+            }
+        } finally {
+            TimeZone.setDefault(originalZone)
+        }
+    }
+
+    /**
+     * One simulated day for the property above:
+     * the daily run at [dailyAt], then any catch-up it asked for, retried with
+     * WorkManager's exponential backoff.
+     */
+    private inner class SimulatedDay(val day: LocalDate, val publishAt: Instant, val dailyAt: Instant) {
+        val api = FakeApi(publishedDate = newestAt(dailyAt))
+        val settings = FakeSettings(lastUpdated = day.minusDays(1).toString())
+        val scheduler = RecordingScheduler()
+        var lastRunAt: Instant = dailyAt
+
+        fun newestAt(time: Instant): LocalDate = if (time.isBefore(publishAt)) day.minusDays(1) else day
+
+        suspend fun run() {
+            buildWorker(settings, api, scheduler = scheduler, now = dailyAt).doWork()
+            val (delay, rephase) = scheduler.catchUps.singleOrNull() ?: return
+            var at = dailyAt.plus(delay)
+            for (attempt in 0 until 3) {
+                api.publishedDate = newestAt(at)
+                lastRunAt = at
+                val result = buildWorker(
+                    settings,
+                    api,
+                    runAttemptCount = attempt,
+                    scheduler = scheduler,
+                    now = at,
+                    catchUp = true,
+                    rephase = rephase
+                ).doWork()
+                if (result != ListenableWorker.Result.retry()) break
+                at = at.plus(CATCH_UP_BACKOFF.multipliedBy(1L shl attempt))
+            }
+        }
+
+        fun check(case: String) {
+            val label = "$case: daily $dailyAt, publish $publishAt"
+            val newest = newestAt(lastRunAt)
+            assertThat(settings.lastUpdatedValue, label).isEqualTo(newest.toString())
+            assertThat(api.imageDates, label).isEqualTo(if (newest == day) listOf(day) else emptyList())
+            assertThat(scheduler.catchUps.size <= 1, label).isTrue()
+            assertThat(scheduler.catchUps.isEmpty(), label).isEqualTo(newestAt(dailyAt) == day)
+            if (!publishAt.isAfter(day.atTime(6, 0).toInstant(ZoneOffset.UTC))) {
+                assertThat(settings.lastUpdatedValue, label).isEqualTo(day.toString())
+            }
+        }
     }
 
     // ── catching a missed day ────────────────────────────────────────────────
@@ -475,6 +563,8 @@ class WallpaperWorkerTest {
     }
 
     private companion object {
+        const val SIMULATION_SEED = 20261215
+        const val SIMULATED_DAYS = 400
         val TODAY: LocalDate = LocalDate.parse("2026-12-06")
         val YESTERDAY: LocalDate = TODAY.minusDays(1)
 

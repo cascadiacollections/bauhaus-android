@@ -3,6 +3,9 @@ package com.cascadiacollections.bauhaus.data
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import assertk.assertThat
 import assertk.assertions.containsOnly
 import assertk.assertions.isEmpty
@@ -172,5 +175,27 @@ class SettingsRepositoryTest {
 
         assertThat(reopened.wallpaperTarget.first()).isEqualTo(WallpaperTarget.LOCK)
         assertThat(reopened.favorites.first()).containsOnly("2025-03-04")
+    }
+
+    @Test
+    fun `a wallpaper target this version does not know reads as the default`() = runTest {
+        // A value written by a newer build survives a downgrade, and DataStore
+        // files are not migrated. Enum.valueOf threw on it, which failed every
+        // read of the flow: the settings screen's collector crashed the app on
+        // start, and the daily worker retried and gave up every day.
+        dataStore.edit { it[stringPreferencesKey("wallpaper_target")] = "HOME_AND_WATCH" }
+
+        assertThat(repository.wallpaperTarget.first()).isEqualTo(WallpaperTarget.BOTH)
+    }
+
+    @Test
+    fun `favourites keep entries that are not dates for the reader to drop`() = runTest {
+        // The store is a plain string set; parsing is the ViewModel's job, and it
+        // drops what does not parse. Toggling must not lose the other entries.
+        dataStore.edit { it[stringSetPreferencesKey("favorites")] = setOf("2026-12-15", "garbage") }
+
+        repository.toggleFavorite("2026-12-14")
+
+        assertThat(repository.favorites.first()).containsOnly("2026-12-15", "garbage", "2026-12-14")
     }
 }

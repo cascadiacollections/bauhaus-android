@@ -109,7 +109,9 @@ class BauhausApiTest {
 
     @Test
     fun `fetchTodayMetadata throws decode exception for invalid json`() = runTest {
-        val api = BauhausApi(clientResponding(200, """{"title":123}"""))
+        // Not a wrong-typed field, which costs only that field (see
+        // MetadataDecodeRobustnessTest), but a body that is not JSON at all.
+        val api = BauhausApi(clientResponding(200, """{"title":"Composition"""))
 
         assertFailure { api.fetchTodayMetadata() }.isInstanceOf<BauhausDecodeException>()
     }

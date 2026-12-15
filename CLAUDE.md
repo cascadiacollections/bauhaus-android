@@ -116,6 +116,11 @@ attempts. It returns `Result.failure()` at once for a failure no retry can fix:
 a 4xx `BauhausHttpException`, or a `BauhausDecodeException`. Image decode
 failures are typed as `BauhausDecodeException` too, not `IllegalStateException`.
 
+Responses decode through `decodeLeniently` (`data/LenientJson.kt`). A field of
+the wrong JSON type (a numeric `date`, a string where `license_details` belongs)
+falls back to its default instead of failing the document; only a body that is
+not JSON, or whose top level is not an object, is a `BauhausDecodeException`.
+
 Also rethrow `CancellationException` before any generic `catch (e: Exception)` in
 a coroutine — `java.util.concurrent.CancellationException` extends
 `RuntimeException`, so it is caught by default and would otherwise be reported as
@@ -160,6 +165,10 @@ code has deliberate guards worth preserving:
 ## Testing
 
 Unit tests are Robolectric + JUnit4 + MockK + Turbine, under `app/src/test/`.
+`jacocoTestReport` counts classes loaded by Robolectric's sandbox
+(`isIncludeNoLocationClasses`); without it every Robolectric-tested package read 0%.
+The date, schedule, worker, metadata and pager property tests are seeded loops
+in plain JUnit (no property-testing library); a failure message names the case.
 Instrumented Compose tests under `app/src/androidTest/` are **not run by CI**.
 
 Assertions use AssertK (`assertThat(actual).isEqualTo(expected)`,
