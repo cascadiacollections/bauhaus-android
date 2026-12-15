@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 
 plugins {
     alias(libs.plugins.android.application)
@@ -117,6 +118,14 @@ android {
                     "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
                     "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED"
                 )
+                // Robolectric loads app classes through its sandbox class loader,
+                // which gives them no code-source location. Without this, JaCoCo
+                // skips every class a Robolectric test touches, and the report
+                // shows the worker, scheduler and widget packages at 0%.
+                it.extensions.configure<JacocoTaskExtension> {
+                    isIncludeNoLocationClasses = true
+                    excludes = listOf("jdk.internal.*")
+                }
             }
         }
     }

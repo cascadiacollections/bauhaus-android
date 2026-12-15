@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -160,7 +161,7 @@ class MainActivity : ComponentActivity() {
                             duration = SnackbarDuration.Short
                         )
                         if (result == SnackbarResult.ActionPerformed && uri != null) {
-                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            openSavedImage(uri, snackbarHostState)
                         }
                     }
                 }
@@ -182,6 +183,21 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * "Open" on the saved-image snackbar. A device with no image viewer (some
+     * de-Googled ROMs ship none) threw [ActivityNotFoundException] here.
+     */
+    private suspend fun openSavedImage(uri: Uri, snackbarHostState: SnackbarHostState) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        } catch (_: ActivityNotFoundException) {
+            snackbarHostState.showSnackbar(
+                message = getString(R.string.error_open_image_unavailable),
+                duration = SnackbarDuration.Short
+            )
         }
     }
 

@@ -14,6 +14,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
+ * Responses are read through [decodeLeniently], which drops a value of the wrong
+ * JSON type rather than failing the document.
+ *
  * `coerceInputValues` turns an explicit JSON `null` in a non-null field into that
  * field's default. The pipeline copies upstream values through as they come, and
  * the Art Institute of Chicago source has `null` dates and titles; without this a
@@ -188,7 +191,7 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
                 if (!response.isSuccessful) throw BauhausHttpException(response.code, path)
                 val body = response.body
                 try {
-                    json.decodeFromString<ArtworkMetadata>(body.string())
+                    json.decodeLeniently(ArtworkMetadata.serializer(), body.string())
                 } catch (e: Exception) {
                     throw BauhausDecodeException(path, e)
                 }
@@ -224,7 +227,7 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) throw BauhausHttpException(response.code, path)
                 try {
-                    json.decodeFromString<ArchiveIndexPage>(response.body.string())
+                    json.decodeLeniently(ArchiveIndexPage.serializer(), response.body.string())
                 } catch (e: Exception) {
                     throw BauhausDecodeException(path, e)
                 }
@@ -260,7 +263,7 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
                 }
                 val body = response.body.string()
                 try {
-                    json.decodeFromString<ServiceHealth>(body)
+                    json.decodeLeniently(ServiceHealth.serializer(), body)
                 } catch (e: Exception) {
                     throw BauhausDecodeException(path, e)
                 }

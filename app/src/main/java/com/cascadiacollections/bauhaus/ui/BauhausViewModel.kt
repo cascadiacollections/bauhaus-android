@@ -645,6 +645,22 @@ class BauhausViewModel(
     }
 
     /**
+     * Shows every day again when the favourites filter is on and [date] is not a
+     * favourite, so a jump lands on a page the pager has. Otherwise the pager
+     * fell back to its first page and showed one artwork while the caption, the
+     * metadata card and "Set Now" described and applied [date].
+     */
+    private fun leaveFavoritesFilterUnlessFavorite(date: LocalDate) {
+        _uiState.update {
+            if (it.showFavoritesOnly && date !in it.favoriteDates) {
+                it.copy(showFavoritesOnly = false, availableDates = allBrowsableDates)
+            } else {
+                it
+            }
+        }
+    }
+
+    /**
      * Jumps the pager to [date], extending the archive backwards if needed.
      *
      * Extending reads the archive index ([ArchiveIndex]) for the span between the
@@ -666,6 +682,7 @@ class BauhausViewModel(
         viewModelScope.launch {
             archiveMutex.withLock {
                 if (date in allBrowsableDates) {
+                    leaveFavoritesFilterUnlessFavorite(date)
                     selectDate(date)
                     return@withLock
                 }
@@ -700,6 +717,7 @@ class BauhausViewModel(
                 }
 
                 allBrowsableDates += appended
+                leaveFavoritesFilterUnlessFavorite(date)
 
                 val cached = metadataByDate[date]
                 _uiState.update {

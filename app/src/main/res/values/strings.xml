@@ -24,6 +24,7 @@
     <string name="image_saved">Image saved</string>
     <string name="error_share_unavailable">No app available to share</string>
     <string name="error_open_link_unavailable">No app available to open links</string>
+    <string name="error_open_image_unavailable">No app available to open images</string>
     <string name="error_refresh">Failed to refresh</string>
     <string name="refresh">Refresh</string>
     <string name="error_service_stale">No new artwork published yet</string>
