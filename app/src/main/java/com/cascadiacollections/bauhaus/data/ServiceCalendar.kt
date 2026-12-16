@@ -1,6 +1,7 @@
 package com.cascadiacollections.bauhaus.data
 
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.ZoneOffset
 
 /**
@@ -54,7 +55,42 @@ private val ISO_DAY = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
  *
  * Callers fall back to [ARCHIVE_START] on `null`.
  */
-fun parseArchiveStart(value: String?, today: LocalDate): LocalDate? = value
+fun parseArchiveStart(value: String?, today: LocalDate): LocalDate? = parseIsoDay(value)
+    ?.takeIf { !it.isBefore(ARCHIVE_START_FLOOR) && !it.isAfter(today) }
+
+/**
+ * [value] as a day when it is exactly `yyyy-MM-dd` in ASCII digits and names a
+ * real day; `null` otherwise.
+ *
+ * `LocalDate.parse` alone is too lenient for service data: its year field takes
+ * a sign and up to nine digits, so `+12026-12-16` and `-2026-12-16` parse. A
+ * publish day like that would re-anchor browsing thousands of years away.
+ */
+fun parseIsoDay(value: String?): LocalDate? = value
     ?.takeIf { ISO_DAY.matches(it) }
     ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
-    ?.takeIf { !it.isBefore(ARCHIVE_START_FLOOR) && !it.isAfter(today) }
+
+/** Starts with an exact `yyyy-MM-dd` date followed by the `T` that opens the time. */
+private val ISO_TIMESTAMP_DAY = Regex("([0-9]{4}-[0-9]{2}-[0-9]{2})T.*", RegexOption.DOT_MATCHES_ALL)
+
+/**
+ * The UTC calendar day of [value], an ISO-8601 timestamp with an offset
+ * (`2026-12-16T04:12:09Z`, `2026-12-16T05:12:09+01:00`), or `null` when it is
+ * not one.
+ *
+ * The timestamp must start with an exact `yyyy-MM-ddT`, and the date the parser
+ * reads must be that same date, before the offset moves it to UTC. Without the
+ * first check `OffsetDateTime.parse` reads a signed, nine-digit year
+ * (`+12026-12-16T04:00:00Z`) or a lowercase `t`; the second rules out anything a
+ * parser might read differently from the text. This is the `generated_at`
+ * counterpart of bauhaus-tv#11, where fuzzing found `ISO8601DateFormatter`
+ * accepting `20E6-12-16T24:00:00Z`.
+ */
+fun parseUtcDayOfTimestamp(value: String?): LocalDate? {
+    val day = value?.let { ISO_TIMESTAMP_DAY.matchEntire(it) }?.groupValues?.get(1)
+    val parsed = day?.let { runCatching { OffsetDateTime.parse(value) }.getOrNull() }
+    return parsed
+        ?.takeIf { it.toLocalDate().toString() == day }
+        ?.withOffsetSameInstant(ZoneOffset.UTC)
+        ?.toLocalDate()
+}

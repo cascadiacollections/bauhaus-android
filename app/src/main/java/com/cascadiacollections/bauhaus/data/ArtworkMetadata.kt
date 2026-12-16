@@ -1,8 +1,6 @@
 package com.cascadiacollections.bauhaus.data
 
 import java.time.LocalDate
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -174,7 +172,7 @@ data class ServiceHealth(
 ) {
     /** Latest date the service reports as published, or `null` when it has none. */
     val latestDate: LocalDate?
-        get() = date.takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        get() = date.toIsoDateOrNull()
 
     /** `true` only when the service considers today's artwork published and current. */
     val isCurrent: Boolean
@@ -229,14 +227,11 @@ private val SOURCE_NAMES = mapOf(
     "unsplash" to "Unsplash"
 )
 
-/** This string as an ISO `yyyy-MM-dd` date, or `null` when it is not one. */
-private fun String.toIsoDateOrNull(): LocalDate? =
-    trim().takeIf { it.isNotEmpty() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+/** This string, trimmed, as an exact ISO `yyyy-MM-dd` date ([parseIsoDay]), or `null` when it is not one. */
+private fun String.toIsoDateOrNull(): LocalDate? = parseIsoDay(trim())
 
-/** The UTC calendar day of this ISO-8601 timestamp with offset, or `null` when it is not one. */
-private fun String.toUtcDateOrNull(): LocalDate? = trim().takeIf { it.isNotEmpty() }?.let {
-    runCatching { OffsetDateTime.parse(it).withOffsetSameInstant(ZoneOffset.UTC).toLocalDate() }.getOrNull()
-}
+/** The UTC calendar day of this ISO-8601 timestamp with offset ([parseUtcDayOfTimestamp]), or `null`. */
+private fun String.toUtcDateOrNull(): LocalDate? = parseUtcDayOfTimestamp(trim())
 
 private val WEB_URL = Regex("^https?://[^\\s/?#]+(?:[/?#]\\S*)?$", RegexOption.IGNORE_CASE)
 

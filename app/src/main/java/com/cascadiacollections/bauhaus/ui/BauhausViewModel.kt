@@ -1,5 +1,6 @@
 package com.cascadiacollections.bauhaus.ui
 
+import android.app.Activity
 import android.app.Application
 import android.app.WallpaperManager
 import android.content.ContentValues
@@ -10,6 +11,8 @@ import android.provider.MediaStore
 import androidx.annotation.StringRes
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
@@ -1064,6 +1067,40 @@ class BauhausViewModel(
      */
     fun refresh() {
         refreshRequests.trySend(Unit)
+    }
+
+    /**
+     * Retries the visible page when its metadata failed to load, as the user comes
+     * back to the app. [MainActivity][com.cascadiacollections.bauhaus.MainActivity]
+     * adds it to its lifecycle.
+     *
+     * Without this, a launch that failed (offline, or a service error) left
+     * "Couldn't load artwork details" and an empty preview on screen after the
+     * user returned with a working connection, until they found pull-to-refresh
+     * (bauhaus-tv#11 had the same bug). It goes through [refresh], so the
+     * in-flight and cooldown guards still apply, and a success bumps
+     * [UiState.imageRevision], which reloads the failed image too. A page that
+     * loaded, or one still loading, costs nothing: no request is made.
+     *
+     * Only a start that follows leaving the app counts. A rotation or theme
+     * change stops and restarts the activity too, and a new activity's first
+     * start is the launch itself, whose load is already in flight.
+     */
+    val retryOnReturn: DefaultLifecycleObserver = object : DefaultLifecycleObserver {
+        private var leftApp = false
+
+        override fun onStop(owner: LifecycleOwner) {
+            if ((owner as? Activity)?.isChangingConfigurations != true) leftApp = true
+        }
+
+        override fun onStart(owner: LifecycleOwner) {
+            if (!leftApp) return
+            leftApp = false
+            val state = _uiState.value
+            if (state.metadataLoadFailed && state.metadata == null && !state.isMetadataLoading) {
+                refresh()
+            }
+        }
     }
 
     /**
