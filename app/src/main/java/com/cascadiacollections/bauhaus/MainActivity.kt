@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
@@ -313,8 +314,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+/**
+ * The app bar: title, share, and a save shortcut.
+ *
+ * The save icon is hidden from accessibility services. It does what the
+ * "Save image" button below the artwork does, under the same label, so a screen
+ * reader or switch user met the action twice. The button is the one kept: its
+ * label is visible text, it shows progress while saving, and it sits with
+ * "Set now". The icon stays for sighted users, who can reach it from anywhere on
+ * the screen. The artwork card's long-press also saves, but it is an action on
+ * the card, not a separate stop.
+ */
 @Composable
-private fun BauhausTopBar(isSavingImage: Boolean, onShareClick: () -> Unit, onSaveClick: () -> Unit) {
+internal fun BauhausTopBar(isSavingImage: Boolean, onShareClick: () -> Unit, onSaveClick: () -> Unit) {
     CenterAlignedTopAppBar(
         // Material's top app bar does not mark its title as a heading.
         title = { Text(stringResource(R.string.app_name), modifier = Modifier.semantics { heading() }) },
@@ -334,13 +346,13 @@ private fun BauhausTopBar(isSavingImage: Boolean, onShareClick: () -> Unit, onSa
             IconButton(
                 onClick = onSaveClick,
                 enabled = !isSavingImage,
-                modifier = Modifier.semantics {
+                modifier = Modifier.clearAndSetSemantics {
                     testTag = SettingsScreenTestTags.DOWNLOAD_ICON
                 }
             ) {
                 Icon(
                     painter = painterResource(R.drawable.ic_download),
-                    contentDescription = stringResource(R.string.save_image)
+                    contentDescription = null
                 )
             }
         }

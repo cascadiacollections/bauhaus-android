@@ -134,6 +134,16 @@ data class ArtworkMetadata(
     val licenseLink: String
         get() = safeWebUrl(licenseUrl.ifBlank { licenseDetails?.url.orEmpty() })
 
+    /**
+     * The collection the artwork came from, by name: "The Met" rather than the
+     * service's key `met`. A key this build does not know is shown as it is.
+     */
+    val sourceName: String
+        get() {
+            val key = source.trim().ifBlank { licenseDetails?.source.orEmpty().trim() }
+            return SOURCE_NAMES[key.lowercase()] ?: key
+        }
+
     /** Human-readable licence name (`CC0-1.0`, `Unsplash License`, …). */
     val licenseLabel: String
         get() = license.ifBlank { licenseDetails?.type.orEmpty() }.trim()
@@ -198,6 +208,17 @@ data class ArchiveIndexPage(val dates: List<String> = emptyList(), val next: Str
     val hasMore: Boolean
         get() = !next.isNullOrBlank()
 }
+
+/**
+ * Display names for the metadata `source` keys, one per fetcher in the
+ * pipeline's `src/fetch.py`. The Worker's Atom feed keeps the same list
+ * (`SOURCE_NAMES` in `worker/src/feed.ts`); add a key to both.
+ */
+private val SOURCE_NAMES = mapOf(
+    "met" to "The Met",
+    "artic" to "Art Institute of Chicago",
+    "unsplash" to "Unsplash"
+)
 
 /** This string as an ISO `yyyy-MM-dd` date, or `null` when it is not one. */
 private fun String.toIsoDateOrNull(): LocalDate? =

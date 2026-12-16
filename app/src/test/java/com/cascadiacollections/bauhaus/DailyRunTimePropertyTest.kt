@@ -83,6 +83,27 @@ class DailyRunTimePropertyTest {
         }
     }
 
+    @Test
+    fun `the expected newest published day is yesterday before 04-30 UTC and today after`() {
+        val random = Random(PublishedDayPropertyTest.SEED + 5)
+        forEveryZone { zone ->
+            repeat(CASES_PER_ZONE) {
+                val now = PublishedDayPropertyTest.interestingInstant(random, zone)
+                val utc = now.atOffset(ZoneOffset.UTC)
+                val expected = if (utc.toLocalTime() < DAILY_RUN_TIME_UTC) {
+                    utc.toLocalDate().minusDays(1)
+                } else {
+                    utc.toLocalDate()
+                }
+
+                assertThat(expectedNewestPublishedDay(now), "$now in $zone").isEqualTo(expected)
+                // Agrees with the daily job: a run at this instant that found this
+                // day asks for no catch-up after the run time.
+                if (!isBeforeDailyRun(now)) assertThat(catchUpDelay(now, expectedNewestPublishedDay(now))).isNull()
+            }
+        }
+    }
+
     private fun forEveryZone(block: (ZoneId) -> Unit) {
         for (zoneId in PublishedDayPropertyTest.ZONES) {
             TimeZone.setDefault(TimeZone.getTimeZone(zoneId))

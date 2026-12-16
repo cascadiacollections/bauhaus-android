@@ -161,6 +161,14 @@ code has deliberate guards worth preserving:
   the same bound the restored pager accepts after process death; change them
   together. What has been read is kept, so paging back costs a request only
   when it passes what has already been read. Never fall back to probing day by day.
+  The date picker offers `archiveDateRange()`: `ARCHIVE_START`
+  (`data/ServiceCalendar.kt`, 2026-11-09, the oldest date `/api/archive` lists)
+  to `UiState.latestDate`. The Worker has no field for the archive's start, so
+  move the constant if the archive is ever backfilled.
+- The Quick Settings tile is redrawn every time the shade opens, so it asks the
+  service nothing. It compares `lastUpdated` with
+  `expectedNewestPublishedDay(now)`: the UTC day from `DAILY_RUN_TIME_UTC`, the
+  day before until then.
 
 ## Testing
 

@@ -1,6 +1,7 @@
 package com.cascadiacollections.bauhaus.ui
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -64,6 +65,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -295,7 +297,7 @@ fun SettingsScreen(
     }
     if (datePickerVisible) {
         ArchiveDatePickerDialog(
-            newestDate = uiState.latestDate,
+            pickableDates = uiState.pickableDates,
             initialSelectedDate = uiState.visibleDate,
             onDateSelect = onJumpToDate,
             onDismiss = dismissDatePicker
@@ -418,22 +420,18 @@ fun SettingsScreen(
 
 @Composable
 private fun ArchiveDatePickerDialog(
-    newestDate: LocalDate,
+    pickableDates: DateSpan,
     initialSelectedDate: LocalDate,
     onDateSelect: (LocalDate) -> Unit,
     onDismiss: () -> Unit
 ) {
-    // Bound the picker by the newest date the service has published rather than
-    // by the device clock, which can name a day the archive does not have.
-    val newestUtcMillis = remember(newestDate) { localDateToUtcMillis(newestDate) }
+    // Bound the picker by the days the archive has: from its first day to the
+    // newest the service has published, not the device clock's day. Days outside
+    // could only end in an error.
     val datePickerState = rememberDatePickerState(
-        initialSelectedDateMillis = localDateToUtcMillis(initialSelectedDate),
-        selectableDates = remember(newestUtcMillis, newestDate.year) {
-            object : SelectableDates {
-                override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcTimeMillis <= newestUtcMillis
-                override fun isSelectableYear(year: Int): Boolean = year <= newestDate.year
-            }
-        }
+        initialSelectedDateMillis = localDateToUtcMillis(pickableDates.clamp(initialSelectedDate)),
+        yearRange = pickableDates.first.year..pickableDates.last.year,
+        selectableDates = remember(pickableDates) { archiveSelectableDates(pickableDates) }
     )
     DatePickerDialog(
         onDismissRequest = onDismiss,
@@ -771,7 +769,7 @@ private fun ArtworkMetadataCard(metadata: ArtworkMetadata, onOpenUrl: (String) -
                     style = MaterialTheme.typography.labelMedium
                 )
             }
-            MetadataSubtextLine(text = metadata.source, style = MaterialTheme.typography.labelMedium)
+            MetadataSubtextLine(text = metadata.sourceName, style = MaterialTheme.typography.labelMedium)
             if (metadata.styleCredit.isNotBlank()) {
                 MetadataSubtextLine(
                     text = stringResource(R.string.style_credit, metadata.styleCredit),
@@ -790,13 +788,28 @@ private fun ArtworkMetadataCard(metadata: ArtworkMetadata, onOpenUrl: (String) -
 }
 
 @Composable
-private fun MetadataSubtextLine(text: String, style: TextStyle) {
+private fun MetadataSubtextLine(text: String, style: TextStyle, spokenText: String? = null) {
     if (text.isBlank()) return
     Text(
         text = text,
         style = style,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = if (spokenText != null) Modifier.semantics { contentDescription = spokenText } else Modifier
     )
+}
+
+/**
+ * What a screen reader should say for the licence [label], or `null` when the
+ * label reads fine as it is.
+ *
+ * The service names its licences by SPDX id, and TalkBack spells "CC0-1.0" out
+ * a character at a time. The pipeline emits `CC0-1.0` (museum sources) and
+ * `Unsplash License`, which already reads as words.
+ */
+@StringRes
+internal fun licenseSpokenLabelRes(label: String): Int? = when (label.trim().uppercase()) {
+    "CC0-1.0", "CC0" -> R.string.license_cc0_spoken
+    else -> null
 }
 
 @Composable
@@ -806,6 +819,7 @@ private fun MetadataAttributionSection(
     licenseLabel: String,
     onOpenUrl: (String) -> Unit
 ) {
+    val spokenLicense = licenseSpokenLabelRes(licenseLabel)?.let { stringResource(it) }
     // The service publishes source_url / license_url so consumers can credit the
     // upstream collection properly. Both are CC0 museum links on scheduled runs;
     // surfacing them is the whole point of the pipeline republishing them.
@@ -834,12 +848,23 @@ private fun MetadataAttributionSection(
                         testTag = SettingsScreenTestTags.VIEW_LICENSE_BUTTON
                     }
                 ) {
-                    Text(licenseLabel.ifBlank { stringResource(R.string.view_license) })
+                    Text(
+                        text = licenseLabel.ifBlank { stringResource(R.string.view_license) },
+                        modifier = if (spokenLicense != null) {
+                            Modifier.semantics { contentDescription = spokenLicense }
+                        } else {
+                            Modifier
+                        }
+                    )
                 }
             }
         }
     } else if (licenseLabel.isNotBlank()) {
-        MetadataSubtextLine(text = licenseLabel, style = MaterialTheme.typography.labelMedium)
+        MetadataSubtextLine(
+            text = licenseLabel,
+            style = MaterialTheme.typography.labelMedium,
+            spokenText = spokenLicense
+        )
     }
 }
 
@@ -968,6 +993,15 @@ internal fun rememberDisplayDate(isoDate: String): String {
             )
         }.getOrDefault(isoDate)
     }
+}
+
+/**
+ * The picker's [SelectableDates] for [span]. The picker hands over each day as
+ * midnight UTC in epoch milliseconds.
+ */
+internal fun archiveSelectableDates(span: DateSpan): SelectableDates = object : SelectableDates {
+    override fun isSelectableDate(utcTimeMillis: Long): Boolean = utcMillisToLocalDate(utcTimeMillis) in span
+    override fun isSelectableYear(year: Int): Boolean = year in span.first.year..span.last.year
 }
 
 private fun localDateToUtcMillis(date: LocalDate): Long = date

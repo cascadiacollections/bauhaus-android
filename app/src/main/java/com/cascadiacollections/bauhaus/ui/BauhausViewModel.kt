@@ -20,6 +20,7 @@ import com.cascadiacollections.bauhaus.AppContainerProvider
 import com.cascadiacollections.bauhaus.CrashReporter
 import com.cascadiacollections.bauhaus.R
 import com.cascadiacollections.bauhaus.WallpaperScheduler
+import com.cascadiacollections.bauhaus.data.ARCHIVE_START
 import com.cascadiacollections.bauhaus.data.ArchiveIndex
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
 import com.cascadiacollections.bauhaus.data.BauhausApi
@@ -137,7 +138,40 @@ data class UiState(
     val isFavorite: Boolean = false,
     val showFavoritesOnly: Boolean = false,
     val favoriteDates: Set<LocalDate> = emptySet()
-)
+) {
+    /** The days the archive date picker offers; see [archiveDateRange]. */
+    val pickableDates: DateSpan
+        get() = archiveDateRange(latestDate)
+}
+
+/**
+ * An inclusive span of days. `java.time.LocalDate` is a `Comparable<ChronoLocalDate>`,
+ * not a `Comparable<LocalDate>`, so Kotlin's `..` cannot make a range of it.
+ */
+data class DateSpan(val first: LocalDate, val last: LocalDate) {
+    operator fun contains(date: LocalDate): Boolean = !date.isBefore(first) && !date.isAfter(last)
+
+    /** [date], or the nearer end of the span when it falls outside. */
+    fun clamp(date: LocalDate): LocalDate = when {
+        date.isBefore(first) -> first
+        date.isAfter(last) -> last
+        else -> date
+    }
+}
+
+/**
+ * The days a jump can reach: from the archive's first day to [newest], the
+ * newest published day ([UiState.latestDate], the same day the pager starts at).
+ *
+ * The start is also held to [BauhausViewModel.MAX_BROWSE_DEPTH_DAYS] before
+ * [newest], which [BauhausViewModel.jumpToDate] refuses past. With a clock set
+ * before [archiveStart], the span is [newest] alone rather than empty.
+ */
+internal fun archiveDateRange(newest: LocalDate, archiveStart: LocalDate = ARCHIVE_START): DateSpan {
+    val depthLimit = newest.minusDays(BauhausViewModel.MAX_BROWSE_DEPTH_DAYS)
+    val oldest = if (archiveStart.isAfter(depthLimit)) archiveStart else depthLimit
+    return DateSpan(first = if (oldest.isAfter(newest)) newest else oldest, last = newest)
+}
 
 /**
  * Drives the [SettingsScreen] UI by combining [SettingsStore] flows with

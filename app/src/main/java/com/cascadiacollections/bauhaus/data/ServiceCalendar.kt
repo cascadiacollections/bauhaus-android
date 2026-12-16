@@ -19,3 +19,15 @@ import java.time.ZoneOffset
  * 04:00 UTC publish run, which no clock arithmetic can predict.
  */
 fun serviceToday(): LocalDate = LocalDate.now(ZoneOffset.UTC)
+
+/**
+ * The first day the service has artwork for: the oldest date `/api/archive`
+ * lists (checked 2026-12-15). `/api/2026-11-08.json` and every earlier day are
+ * `404`.
+ *
+ * A constant because the Worker does not publish it. `/api/archive` pages from
+ * the newest date down and has no "oldest" field, so asking would mean reading
+ * every page. Publishing is write-once, so the start only moves if the archive
+ * is backfilled; change it here if that happens.
+ */
+val ARCHIVE_START: LocalDate = LocalDate.of(2026, 11, 9)
