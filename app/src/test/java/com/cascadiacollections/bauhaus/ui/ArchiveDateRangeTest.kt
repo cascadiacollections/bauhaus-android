@@ -5,6 +5,7 @@ import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
 import assertk.assertions.isTrue
 import com.cascadiacollections.bauhaus.data.ARCHIVE_START
+import com.cascadiacollections.bauhaus.data.ARCHIVE_START_FLOOR
 import java.time.LocalDate
 import java.time.ZoneOffset
 import org.junit.Test
@@ -85,5 +86,29 @@ class ArchiveDateRangeTest {
         assertThat(span.clamp(LocalDate.of(2020, 5, 5))).isEqualTo(ARCHIVE_START)
         assertThat(span.clamp(newest.plusDays(3))).isEqualTo(newest)
         assertThat(span.clamp(LocalDate.of(2026, 12, 1))).isEqualTo(LocalDate.of(2026, 12, 1))
+    }
+
+    @Test
+    fun `UiState's reported start moves the range's first day`() {
+        val state = UiState(latestDate = newest, archiveStart = LocalDate.of(2026, 10, 1))
+
+        assertThat(state.pickableDates).isEqualTo(DateSpan(LocalDate.of(2026, 10, 1), newest))
+    }
+
+    @Test
+    fun `a reported start after the newest day still offers the newest day`() {
+        val state = UiState(latestDate = newest, archiveStart = newest.plusDays(5))
+
+        assertThat(state.pickableDates).isEqualTo(DateSpan(newest, newest))
+    }
+
+    @Test
+    fun `the year list reaches back to the floor's year so a late start is listed`() {
+        assertThat(pickerYearRange(archiveDateRange(newest))).isEqualTo(ARCHIVE_START_FLOOR.year..2026)
+        assertThat(pickerYearRange(DateSpan(LocalDate.of(2026, 5, 1), LocalDate.of(2028, 1, 1))))
+            .isEqualTo(2026..2028)
+        // A clock before the floor still gives a non-empty range.
+        assertThat(pickerYearRange(DateSpan(LocalDate.of(2025, 1, 1), LocalDate.of(2025, 1, 1))))
+            .isEqualTo(2025..2025)
     }
 }

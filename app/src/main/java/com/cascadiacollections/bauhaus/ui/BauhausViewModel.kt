@@ -107,6 +107,10 @@ data class ShareArtworkEvent(val uri: Uri, val text: String)
  * @property availableDates Ordered list of dates currently browsable in the pager.
  * @property reachedArchiveStart `true` once the pager can grow no older: it holds the
  *   archive's oldest page, or the oldest day within [BauhausViewModel.MAX_BROWSE_DEPTH_DAYS].
+ * @property archiveStart The archive's first day: the `oldest` the service reports
+ *   on `/api/archive` once a page has been read and the value passed
+ *   [parseArchiveStart][com.cascadiacollections.bauhaus.data.parseArchiveStart],
+ *   [ARCHIVE_START] until then or when it did not.
  * @property metadata Loaded metadata for [visibleDate], or `null` while loading/unavailable.
  * @property isMetadataLoading `true` while metadata for [visibleDate] is in flight.
  * @property metadataLoadFailed `true` if loading metadata for [visibleDate] failed.
@@ -128,6 +132,7 @@ data class UiState(
     val visibleDate: LocalDate = serviceToday(),
     val availableDates: List<LocalDate> = listOf(serviceToday()),
     val reachedArchiveStart: Boolean = false,
+    val archiveStart: LocalDate = ARCHIVE_START,
     val metadata: ArtworkMetadata? = null,
     val isMetadataLoading: Boolean = true,
     val metadataLoadFailed: Boolean = false,
@@ -141,7 +146,7 @@ data class UiState(
 ) {
     /** The days the archive date picker offers; see [archiveDateRange]. */
     val pickableDates: DateSpan
-        get() = archiveDateRange(latestDate)
+        get() = archiveDateRange(latestDate, archiveStart)
 }
 
 /**
@@ -160,8 +165,9 @@ data class DateSpan(val first: LocalDate, val last: LocalDate) {
 }
 
 /**
- * The days a jump can reach: from the archive's first day to [newest], the
- * newest published day ([UiState.latestDate], the same day the pager starts at).
+ * The days a jump can reach: from the archive's first day ([archiveStart],
+ * [UiState.archiveStart]) to [newest], the newest published day
+ * ([UiState.latestDate], the same day the pager starts at).
  *
  * The start is also held to [BauhausViewModel.MAX_BROWSE_DEPTH_DAYS] before
  * [newest], which [BauhausViewModel.jumpToDate] refuses past. With a clock set
@@ -230,8 +236,12 @@ class BauhausViewModel(
 
     private val archiveMutex = Mutex()
 
-    /** Which older days exist. Guarded by [archiveMutex]. */
-    private val archiveIndex = ArchiveIndex(api::fetchArchivePage)
+    /**
+     * Which older days exist, and where the archive starts. Guarded by
+     * [archiveMutex]. Every page read, whatever asked for it, hands its reported
+     * start to [UiState.archiveStart].
+     */
+    private val archiveIndex = ArchiveIndex(api::fetchArchivePage, onStartReported = ::adoptArchiveStart)
 
     private val metadataByDate = object : LinkedHashMap<LocalDate, ArtworkMetadata>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LocalDate, ArtworkMetadata>): Boolean =
@@ -639,6 +649,38 @@ class BauhausViewModel(
                 allBrowsableDates.drop(newerIndex + 1)
             _uiState.update { state ->
                 if (state.showFavoritesOnly) state else state.copy(availableDates = allBrowsableDates)
+            }
+        }
+    }
+
+    private fun adoptArchiveStart(start: LocalDate) {
+        _uiState.update { if (it.archiveStart == start) it else it.copy(archiveStart = start) }
+    }
+
+    /**
+     * Makes sure the archive's first day has been asked for, for the date picker.
+     * Called when the picker opens.
+     *
+     * Usually free: the pager's first swipe-to-the-end check, which runs on
+     * launch, has already read the archive's newest page and with it `oldest`.
+     * This reads that page only when nothing has read one yet (the favourites
+     * filter was on, or that read failed). It goes through the shared HTTP cache
+     * like every other archive read, and the index keeps the page, so a later
+     * swipe does not ask again.
+     *
+     * A failure is silent: the picker keeps [ARCHIVE_START], which is right for
+     * the archive as it stands, and the pager reports its own failures.
+     */
+    fun loadArchiveStart() {
+        viewModelScope.launch {
+            archiveMutex.withLock {
+                try {
+                    archiveIndex.start(top = anchorDate)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Offline or a bad response: the fallback start stands.
+                }
             }
         }
     }

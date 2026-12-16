@@ -161,10 +161,15 @@ code has deliberate guards worth preserving:
   the same bound the restored pager accepts after process death; change them
   together. What has been read is kept, so paging back costs a request only
   when it passes what has already been read. Never fall back to probing day by day.
-  The date picker offers `archiveDateRange()`: `ARCHIVE_START`
-  (`data/ServiceCalendar.kt`, 2026-11-09, the oldest date `/api/archive` lists)
-  to `UiState.latestDate`. The Worker has no field for the archive's start, so
-  move the constant if the archive is ever backfilled.
+  The date picker offers `archiveDateRange()`: `UiState.archiveStart` to
+  `UiState.latestDate`. `archiveStart` is the `oldest` field every
+  `/api/archive` page carries (bauhaus#229), taken from whichever page the
+  `ArchiveIndex` reads first (normally the pager's launch read, so no extra
+  request). Opening the picker reads that same page only if nothing has yet.
+  `parseArchiveStart()` accepts only an exact `yyyy-MM-dd` between
+  `ARCHIVE_START_FLOOR` (2026-03-14, the service's creation) and
+  `serviceToday()`. Anything else, a failed read, or no read yet leaves the
+  fallback `ARCHIVE_START` (2026-11-09) in `data/ServiceCalendar.kt`.
 - The Quick Settings tile is redrawn every time the shade opens, so it asks the
   service nothing. It compares `lastUpdated` with
   `expectedNewestPublishedDay(now)`: the UTC day from `DAILY_RUN_TIME_UTC`, the

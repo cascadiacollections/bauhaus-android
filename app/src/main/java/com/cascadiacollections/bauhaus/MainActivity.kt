@@ -138,7 +138,8 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         showDatePicker = showArchivePicker,
-                        onDatePickerVisibilityChange = { showArchivePicker = it }
+                        onDatePickerVisibilityChange = { showArchivePicker = it },
+                        onDatePickerOpen = viewModel::loadArchiveStart
                     )
                 }
             }

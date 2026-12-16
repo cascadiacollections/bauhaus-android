@@ -41,6 +41,9 @@ internal class FakeBauhausApi : BauhausApiClient {
     /** Dates per archive page, mirroring the service's `?limit=`. */
     var archivePageSize = 1000
 
+    /** The `oldest` every archive page reports; `null` like the Worker before bauhaus#229. */
+    var archiveOldest: String? = null
+
     /** Dates whose metadata was actually fetched, in call order. */
     val fetchedMetadataDates: MutableList<LocalDate> = mutableListOf()
 
@@ -55,7 +58,8 @@ internal class FakeBauhausApi : BauhausApiClient {
         val dates = page.take(archivePageSize)
         return ArchiveIndexPage(
             dates = dates.map(LocalDate::toString),
-            next = if (page.size > archivePageSize) "/api/archive?before=${dates.last()}" else null
+            next = if (page.size > archivePageSize) "/api/archive?before=${dates.last()}" else null,
+            oldest = archiveOldest
         )
     }
 
