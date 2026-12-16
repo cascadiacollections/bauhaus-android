@@ -336,4 +336,27 @@ class ServiceHealthTest {
         assertThat(health.latestDate).isNull()
         assertThat(health.error).isEqualTo("no artwork published")
     }
+
+    @Test
+    fun `source keys the pipeline emits read as collection names`() {
+        assertThat(ArtworkMetadata(source = "met").sourceName).isEqualTo("The Met")
+        assertThat(ArtworkMetadata(source = "artic").sourceName).isEqualTo("Art Institute of Chicago")
+        assertThat(ArtworkMetadata(source = "unsplash").sourceName).isEqualTo("Unsplash")
+        assertThat(ArtworkMetadata(source = " MET ").sourceName).isEqualTo("The Met")
+    }
+
+    @Test
+    fun `an unknown source key is shown as it is`() {
+        assertThat(ArtworkMetadata(source = "rijks").sourceName).isEqualTo("rijks")
+        assertThat(ArtworkMetadata(source = "Metropolitan Museum of Art").sourceName)
+            .isEqualTo("Metropolitan Museum of Art")
+        assertThat(ArtworkMetadata().sourceName).isEmpty()
+    }
+
+    @Test
+    fun `source name falls back to license_details when the flat key is missing`() {
+        val metadata = ArtworkMetadata(licenseDetails = LicenseDetails(source = "artic"))
+
+        assertThat(metadata.sourceName).isEqualTo("Art Institute of Chicago")
+    }
 }

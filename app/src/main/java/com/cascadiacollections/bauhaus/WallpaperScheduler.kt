@@ -215,6 +215,20 @@ internal fun isBeforeDailyRun(now: Instant, runAt: LocalTime = DAILY_RUN_TIME_UT
     now.atOffset(ZoneOffset.UTC).toLocalTime().isBefore(runAt)
 
 /**
+ * The newest day the service has most likely published at [now], without asking
+ * it: the UTC day from [DAILY_RUN_TIME_UTC] on, and the day before until then.
+ *
+ * Between 00:00 UTC and the publish the service is still on yesterday, so the
+ * UTC calendar day names art that does not exist yet. The daily job counts on the
+ * same time ([isBeforeDailyRun]). A publish later than that is not foreseen:
+ * until it lands, this names a day the service does not have.
+ */
+internal fun expectedNewestPublishedDay(now: Instant): LocalDate {
+    val utcDay = now.atOffset(ZoneOffset.UTC).toLocalDate()
+    return if (isBeforeDailyRun(now)) utcDay.minusDays(1) else utcDay
+}
+
+/**
  * When a daily run at [now] that found [newestPublished] as the newest day should
  * be followed by a catch-up, or `null` when it got today's artwork.
  *
