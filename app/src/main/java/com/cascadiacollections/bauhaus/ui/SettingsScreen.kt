@@ -81,6 +81,7 @@ import coil3.compose.AsyncImage
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import com.cascadiacollections.bauhaus.R
+import com.cascadiacollections.bauhaus.data.ARCHIVE_START_FLOOR
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
 import com.cascadiacollections.bauhaus.data.BauhausApi
 import com.cascadiacollections.bauhaus.data.WallpaperTarget
@@ -283,7 +284,8 @@ fun SettingsScreen(
     onOpenUrl: (String) -> Unit = {},
     onAddQuickSettingsTile: () -> Unit = {},
     showDatePicker: Boolean = false,
-    onDatePickerVisibilityChange: (Boolean) -> Unit = {}
+    onDatePickerVisibilityChange: (Boolean) -> Unit = {},
+    onDatePickerOpen: () -> Unit = {}
 ) {
     // Hoisted so a launcher shortcut can open the picker directly, but still
     // owned here for the ordinary in-app path, which no caller needs to know
@@ -300,7 +302,8 @@ fun SettingsScreen(
             pickableDates = uiState.pickableDates,
             initialSelectedDate = uiState.visibleDate,
             onDateSelect = onJumpToDate,
-            onDismiss = dismissDatePicker
+            onDismiss = dismissDatePicker,
+            onOpen = onDatePickerOpen
         )
     }
 
@@ -423,14 +426,22 @@ private fun ArchiveDatePickerDialog(
     pickableDates: DateSpan,
     initialSelectedDate: LocalDate,
     onDateSelect: (LocalDate) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onOpen: () -> Unit
 ) {
+    // Asks for the archive's first day if nothing has read it yet. The bounds
+    // below follow when it arrives: the state takes the new SelectableDates on
+    // every recomposition.
+    val currentOnOpen by rememberUpdatedState(onOpen)
+    LaunchedEffect(Unit) { currentOnOpen() }
     // Bound the picker by the days the archive has: from its first day to the
     // newest the service has published, not the device clock's day. Days outside
     // could only end in an error.
     val datePickerState = rememberDatePickerState(
         initialSelectedDateMillis = localDateToUtcMillis(pickableDates.clamp(initialSelectedDate)),
-        yearRange = pickableDates.first.year..pickableDates.last.year,
+        // Fixed when the state is created, unlike selectableDates, so it starts at
+        // the earliest start the service could report; isSelectableYear trims it.
+        yearRange = pickerYearRange(pickableDates),
         selectableDates = remember(pickableDates) { archiveSelectableDates(pickableDates) }
     )
     DatePickerDialog(
@@ -994,6 +1005,14 @@ internal fun rememberDisplayDate(isoDate: String): String {
         }.getOrDefault(isoDate)
     }
 }
+
+/**
+ * The years the picker lists: from the earliest archive start the app would
+ * believe ([ARCHIVE_START_FLOOR]) to [span]'s last day, so a start that arrives
+ * after the picker opened still has its year listed.
+ */
+internal fun pickerYearRange(span: DateSpan): IntRange =
+    minOf(ARCHIVE_START_FLOOR.year, span.first.year)..span.last.year
 
 /**
  * The picker's [SelectableDates] for [span]. The picker hands over each day as

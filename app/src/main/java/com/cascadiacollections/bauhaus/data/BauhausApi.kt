@@ -46,7 +46,7 @@ private const val ARCHIVE_PAGE_LIMIT = 1000
  * | `GET /api/today.json` | Today's [ArtworkMetadata] |
  * | `GET /api/YYYY-MM-DD` | Archive image (immutable cache) |
  * | `GET /api/YYYY-MM-DD.json` | Archive [ArtworkMetadata] |
- * | `GET /api/archive` | Dates that have artwork — see [fetchArchivePage] |
+ * | `GET /api/archive` | Dates that have artwork, and the archive's `oldest` — see [fetchArchivePage] |
  * | `GET /api/health` | Publish freshness — see [fetchHealth] |
  *
  * ## Format Negotiation

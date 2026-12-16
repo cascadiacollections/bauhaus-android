@@ -1,6 +1,9 @@
 package com.cascadiacollections.bauhaus.ui
 
 import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -30,7 +33,7 @@ class SettingsScreenUxTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private fun setScreen(uiState: UiState, showDatePicker: Boolean = false) {
+    private fun setScreen(uiState: UiState, showDatePicker: Boolean = false, onDatePickerOpen: () -> Unit = {}) {
         composeRule.setContent {
             SettingsScreen(
                 uiState = uiState,
@@ -40,7 +43,8 @@ class SettingsScreenUxTest {
                 onSaveImage = {},
                 onArchivePageSelected = {},
                 onRefresh = {},
-                showDatePicker = showDatePicker
+                showDatePicker = showDatePicker,
+                onDatePickerOpen = onDatePickerOpen
             )
         }
     }
@@ -100,5 +104,72 @@ class SettingsScreenUxTest {
         composeRule.onNode(hasText("November 9, 2026", substring = true)).assertIsEnabled()
         composeRule.onNode(hasText("November 20, 2026", substring = true)).assertIsEnabled()
         composeRule.onNode(hasText("November 21, 2026", substring = true)).assertIsNotEnabled()
+    }
+
+    @Test
+    fun `the date picker starts at the archive start the service reported`() {
+        val newest = LocalDate.of(2026, 11, 20)
+        setScreen(
+            UiState(
+                latestDate = newest,
+                visibleDate = newest,
+                availableDates = listOf(newest),
+                archiveStart = LocalDate.of(2026, 11, 3)
+            ),
+            showDatePicker = true
+        )
+
+        composeRule.onNode(hasText("November 2, 2026", substring = true)).assertIsNotEnabled()
+        composeRule.onNode(hasText("November 3, 2026", substring = true)).assertIsEnabled()
+        composeRule.onNode(hasText("November 8, 2026", substring = true)).assertIsEnabled()
+    }
+
+    @Test
+    fun `an open picker follows a start that arrives after it opened`() {
+        val newest = LocalDate.of(2026, 11, 20)
+        var uiState by mutableStateOf(
+            UiState(latestDate = newest, visibleDate = newest, availableDates = listOf(newest))
+        )
+        composeRule.setContent {
+            SettingsScreen(
+                uiState = uiState,
+                onWallpaperTargetChange = {},
+                onSchedulingToggle = {},
+                onSetWallpaperNow = {},
+                onSaveImage = {},
+                onArchivePageSelected = {},
+                onRefresh = {},
+                showDatePicker = true
+            )
+        }
+        composeRule.onNode(hasText("November 3, 2026", substring = true)).assertIsNotEnabled()
+
+        uiState = uiState.copy(archiveStart = LocalDate.of(2026, 11, 3))
+
+        composeRule.onNode(hasText("November 3, 2026", substring = true)).assertIsEnabled()
+        composeRule.onNode(hasText("November 2, 2026", substring = true)).assertIsNotEnabled()
+    }
+
+    @Test
+    fun `opening the picker asks for the archive start once`() {
+        var opens = 0
+        val newest = LocalDate.of(2026, 11, 20)
+        setScreen(
+            UiState(latestDate = newest, visibleDate = newest, availableDates = listOf(newest)),
+            showDatePicker = true,
+            onDatePickerOpen = { opens++ }
+        )
+        composeRule.waitForIdle()
+
+        assertThat(opens).isEqualTo(1)
+    }
+
+    @Test
+    fun `a closed picker asks for nothing`() {
+        var opens = 0
+        setScreen(UiState(), onDatePickerOpen = { opens++ })
+        composeRule.waitForIdle()
+
+        assertThat(opens).isEqualTo(0)
     }
 }

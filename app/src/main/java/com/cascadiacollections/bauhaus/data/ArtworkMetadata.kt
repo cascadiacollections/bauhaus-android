@@ -197,9 +197,18 @@ data class ServiceHealth(
  * @property dates ISO dates, newest first.
  * @property next Service-relative URL of the following (older) page, absent on
  *   the last one.
+ * @property oldest The archive's first day, the same on every page (bauhaus#229).
+ *   Read it through [archiveStart], which validates it.
  */
 @Serializable
-data class ArchiveIndexPage(val dates: List<String> = emptyList(), val next: String? = null) {
+data class ArchiveIndexPage(
+    val dates: List<String> = emptyList(),
+    val next: String? = null,
+    val oldest: String? = null
+) {
+    /** [oldest] as a date, or `null` when it is missing or not believable; see [parseArchiveStart]. */
+    fun archiveStart(today: LocalDate): LocalDate? = parseArchiveStart(oldest, today)
+
     /** [dates] parsed, newest first; entries that are not ISO dates are dropped. */
     val publishedDates: List<LocalDate>
         get() = dates.mapNotNull { it.toIsoDateOrNull() }

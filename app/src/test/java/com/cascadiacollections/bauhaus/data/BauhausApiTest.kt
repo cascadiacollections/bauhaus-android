@@ -169,6 +169,47 @@ class BauhausApiTest {
     }
 
     @Test
+    fun `fetchArchivePage reads the archive's start from the live shape`() = runTest {
+        // /api/archive on 2026-12-16, after bauhaus#229.
+        val api = BauhausApi(
+            clientResponding(
+                200,
+                """{"dates":["2026-12-15","2026-12-14"],"count":2,"total":38,"oldest":"2026-11-09",
+                   "next":"/api/archive?limit=2&before=2026-12-14"}"""
+            )
+        )
+
+        val page = api.fetchArchivePage(LocalDate.of(2026, 12, 16))
+
+        assertThat(page.oldest).isEqualTo("2026-11-09")
+        assertThat(page.archiveStart(today = LocalDate.of(2026, 12, 16))).isEqualTo(LocalDate.of(2026, 11, 9))
+    }
+
+    @Test
+    fun `an archive page from before bauhaus#229 has no start`() = runTest {
+        val api = BauhausApi(clientResponding(200, """{"dates":["2026-12-15"],"count":1,"total":38}"""))
+
+        val page = api.fetchArchivePage(LocalDate.of(2026, 12, 16))
+
+        assertThat(page.oldest).isNull()
+        assertThat(page.archiveStart(today = LocalDate.of(2026, 12, 16))).isNull()
+        assertThat(page.publishedDates).containsExactly(LocalDate.of(2026, 12, 15))
+    }
+
+    @Test
+    fun `a wrong-typed or bad start costs the start, not the page`() = runTest {
+        val today = LocalDate.of(2026, 12, 16)
+        for (oldest in listOf("20261109", "{}", "[\"2026-11-09\"]", "true", "\"2026-11-31\"", "\"2027-01-01\"")) {
+            val api = BauhausApi(clientResponding(200, """{"dates":["2026-12-15"],"oldest":$oldest}"""))
+
+            val page = api.fetchArchivePage(today)
+
+            assertThat(page.archiveStart(today), oldest).isNull()
+            assertThat(page.publishedDates, oldest).containsExactly(LocalDate.of(2026, 12, 15))
+        }
+    }
+
+    @Test
     fun `the archive's last page has no more`() = runTest {
         val api = BauhausApi(clientResponding(200, """{"dates":["2026-01-02"],"count":1,"total":1}"""))
 
