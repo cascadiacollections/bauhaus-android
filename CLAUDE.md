@@ -57,6 +57,11 @@ The service keys every artwork by **UTC** date and publishes at 04:00 UTC.
   archive key and `generated_at` from the same UTC clock, so for every entry
   they name the same day. `date` comes last because an artwork whose own date
   is ISO-formatted (`"2019-05-03"`) would otherwise read as published that day.
+- Every service date is parsed through `parseIsoDay` or `parseUtcDayOfTimestamp`
+  (`data/ServiceCalendar.kt`), never bare `LocalDate.parse` / `OffsetDateTime.parse`.
+  `java.time` reads a signed year of up to nine digits (`+12026-12-16`), and a
+  publish day like that re-anchors browsing. Both demand an exact `yyyy-MM-dd`
+  (followed by `T` for a timestamp).
 - Between 00:00 and ~04:00 UTC the current UTC day is genuinely not published
   yet. That is what `/api/health` is for — it reports `stale`/`unhealthy` with the
   newest date the service does have. It is consulted only after a metadata fetch
