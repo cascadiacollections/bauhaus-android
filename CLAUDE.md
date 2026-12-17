@@ -144,6 +144,11 @@ code has deliberate guards worth preserving:
 - The worker skips entirely when today's wallpaper is already set, and gives up
   after 3 attempts.
 - Startup prefetch runs at most once per day.
+- `BauhausApi` runs one request per path at a time (`onePerPath`), so callers
+  that overlap get the second answer from the HTTP cache. The daily worker
+  starts the process cold, and its run and the startup prefetch both read
+  `today.json` and the day's image at once; before this, every cold daily run
+  downloaded the image twice.
 - The Quick Settings tile, the launcher shortcuts, and the first-run path do not
   fetch anything themselves. All go through
   `WallpaperScheduler.requestImmediateUpdate()`, which enqueues *unique* work

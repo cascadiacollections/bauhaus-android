@@ -6,8 +6,11 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
@@ -72,6 +75,26 @@ private const val ARCHIVE_PAGE_LIMIT = 1000
  */
 open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
 
+    /**
+     * One request per path at a time, so a second caller waits for the first and is
+     * then answered by the HTTP cache instead of the service.
+     *
+     * OkHttp's cache only helps once a response is complete; two calls for the same
+     * URL that overlap both go to the network. They did, every time the daily
+     * [WallpaperWorker][com.cascadiacollections.bauhaus.worker.WallpaperWorker] started
+     * the app's process: the application's startup prefetch and the worker each read
+     * `/api/today.json` and then downloaded the same 3–5 MB image, side by side
+     * (seen on a Pixel 10, 2026-12-17). A cold launch also read `today.json` twice,
+     * prefetch and screen at once.
+     *
+     * Keyed by path, so the map holds one small entry per route ever read: the
+     * archive's days, at most.
+     */
+    private val pathLocks = ConcurrentHashMap<String, Mutex>()
+
+    private suspend fun <T> onePerPath(path: String, block: suspend () -> T): T =
+        pathLocks.computeIfAbsent(path) { Mutex() }.withLock { block() }
+
     companion object {
         const val BASE_URL = "https://bauhaus.cascadiacollections.workers.dev"
         private val ISO_DATE_FORMAT: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
@@ -115,16 +138,18 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
                 .header("Accept", IMAGE_ACCEPT_HEADER)
                 .build()
 
-            val bytes = try {
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) throw BauhausHttpException(response.code, imagePath)
-                    val body = response.body
-                    body.bytes()
+            val bytes = onePerPath(imagePath) {
+                try {
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) throw BauhausHttpException(response.code, imagePath)
+                        val body = response.body
+                        body.bytes()
+                    }
+                } catch (e: BauhausDataException) {
+                    throw e
+                } catch (e: IOException) {
+                    throw BauhausNetworkException(imagePath, e)
                 }
-            } catch (e: BauhausDataException) {
-                throw e
-            } catch (e: IOException) {
-                throw BauhausNetworkException(imagePath, e)
             }
 
             decodeSampled(imagePath, bytes, maxWidth, maxHeight)
@@ -137,11 +162,12 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
      * @return The image bytes paired with the MIME type from the `Content-Type` header.
      */
     override suspend fun fetchTodayImageRaw(): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
-        fetchImageRawForPath("/api/today")
+        onePerPath("/api/today") { fetchImageRawForPath("/api/today") }
     }
 
     override suspend fun fetchImageRawForDate(date: LocalDate): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
-        fetchImageRawForPath(imagePath(date))
+        val path = imagePath(date)
+        onePerPath(path) { fetchImageRawForPath(path) }
     }
 
     private fun fetchImageRawForPath(path: String): Pair<ByteArray, String> {
@@ -182,24 +208,26 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
         fetchMetadataForPath(metadataPath(date))
 
     private suspend fun fetchMetadataForPath(path: String): ArtworkMetadata = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url("$BASE_URL$path")
-            .build()
+        onePerPath(path) {
+            val request = Request.Builder()
+                .url("$BASE_URL$path")
+                .build()
 
-        try {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw BauhausHttpException(response.code, path)
-                val body = response.body
-                try {
-                    json.decodeLeniently(ArtworkMetadata.serializer(), body.string())
-                } catch (e: Exception) {
-                    throw BauhausDecodeException(path, e)
+            try {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw BauhausHttpException(response.code, path)
+                    val body = response.body
+                    try {
+                        json.decodeLeniently(ArtworkMetadata.serializer(), body.string())
+                    } catch (e: Exception) {
+                        throw BauhausDecodeException(path, e)
+                    }
                 }
+            } catch (e: BauhausDataException) {
+                throw e
+            } catch (e: IOException) {
+                throw BauhausNetworkException(path, e)
             }
-        } catch (e: BauhausDataException) {
-            throw e
-        } catch (e: IOException) {
-            throw BauhausNetworkException(path, e)
         }
     }
 
@@ -219,23 +247,25 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
      */
     override suspend fun fetchArchivePage(before: LocalDate): ArchiveIndexPage = withContext(Dispatchers.IO) {
         val path = "/api/archive?limit=$ARCHIVE_PAGE_LIMIT&before=${before.format(ISO_DATE_FORMAT)}"
-        val request = Request.Builder()
-            .url("$BASE_URL$path")
-            .build()
+        onePerPath(path) {
+            val request = Request.Builder()
+                .url("$BASE_URL$path")
+                .build()
 
-        try {
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw BauhausHttpException(response.code, path)
-                try {
-                    json.decodeLeniently(ArchiveIndexPage.serializer(), response.body.string())
-                } catch (e: Exception) {
-                    throw BauhausDecodeException(path, e)
+            try {
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) throw BauhausHttpException(response.code, path)
+                    try {
+                        json.decodeLeniently(ArchiveIndexPage.serializer(), response.body.string())
+                    } catch (e: Exception) {
+                        throw BauhausDecodeException(path, e)
+                    }
                 }
+            } catch (e: BauhausDataException) {
+                throw e
+            } catch (e: IOException) {
+                throw BauhausNetworkException(path, e)
             }
-        } catch (e: BauhausDataException) {
-            throw e
-        } catch (e: IOException) {
-            throw BauhausNetworkException(path, e)
         }
     }
 
