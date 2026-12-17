@@ -11,6 +11,7 @@
     <string name="save_image">Save image</string>
     <string name="jump_to_date">Jump to date</string>
     <string name="viewing_date">Viewing: %1$s</string>
+    <string name="back_to_newest">Back to newest</string>
     <string name="artwork_for_date">Artwork for %1$s</string>
     <string name="favorite_artwork">Add to favorites</string>
     <string name="unfavorite_artwork">Remove from favorites</string>
