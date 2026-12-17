@@ -1,6 +1,5 @@
 package com.cascadiacollections.bauhaus.ui
 
-import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -79,12 +78,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
-import coil3.request.CachePolicy
-import coil3.request.ImageRequest
 import com.cascadiacollections.bauhaus.R
 import com.cascadiacollections.bauhaus.data.ARCHIVE_START_FLOOR
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
-import com.cascadiacollections.bauhaus.data.BauhausApi
 import com.cascadiacollections.bauhaus.data.WallpaperTarget
 import java.time.Instant
 import java.time.LocalDate
@@ -122,85 +118,30 @@ object SettingsScreenTestTags {
  * How one page's image is requested.
  *
  * @property imagePath Service-relative URL path.
- * @property cacheKey Coil memory- and disk-cache key.
+ * @property cacheKey Coil memory-cache key. It carries the refresh revision, so a
+ *   refresh asks again for a page that failed or showed something stale.
  * @property diskCacheable Whether Coil may keep the image in its own disk cache.
  *   Coil 3's default cache strategy serves a disk-cache hit forever without
  *   consulting `Cache-Control`, so only immutable URLs may go there.
  */
-internal data class ArchiveImageRequest(val imagePath: String, val cacheKey: String, val diskCacheable: Boolean = true)
-
-/**
- * How to request [date]'s image, or `null` while it should not be requested yet.
- *
- * [latestDate] is the newest date the *service* has published, not the device's
- * idea of today — see [UiState.latestDate].
- *
- * Every day the service has confirmed loads from its own `/api/<date>` URL, which
- * is immutable, so the cache key `/api/<date>#<revision>` always names the same bytes.
- * The newest page used to load `/api/today` under that key, and `/api/today`
- * is whatever day the service is on *now* — before the day's publish, yesterday's
- * artwork. Coil kept it under today's key for good, so the day's real artwork
- * never appeared on that page.
- *
- * While the newest date is still the clock's guess ([LatestDateStatus.RESOLVING])
- * the page waits rather than load a URL it would load again moments later. If
- * the service cannot confirm it, the page falls back to `/api/today` — kept out
- * of Coil's disk cache, and left to the HTTP cache, which honours its 5-minute TTL.
- */
-internal fun archiveImageRequest(
-    date: LocalDate,
-    latestDate: LocalDate,
-    latestDateStatus: LatestDateStatus,
-    imageRevision: Int
-): ArchiveImageRequest? = when {
-    (date != latestDate) || (latestDateStatus == LatestDateStatus.CONFIRMED) -> BauhausApi.imagePath(date).let { path ->
-        // Keyed by the URL itself. The old `<date>-<revision>` keys are never read
-        // again: entries written under them by earlier builds may hold the wrong
-        // day's image, and Coil would serve those forever.
-        ArchiveImageRequest(imagePath = path, cacheKey = "$path#$imageRevision")
-    }
-
-    latestDateStatus == LatestDateStatus.RESOLVING -> null
-
-    else -> ArchiveImageRequest(
-        imagePath = "/api/today",
-        cacheKey = "today-$imageRevision",
-        diskCacheable = false
-    )
+internal data class ArchiveImageRequest(
+    val imagePath: String,
+    val cacheKey: String,
+    val diskCacheable: Boolean = true
+) {
+    /**
+     * Coil disk-cache key, or `null` when the image stays out of Coil's disk cache.
+     *
+     * The path alone, without the revision: only immutable `/api/<date>` URLs are
+     * disk-cacheable, so every revision of a page names the same bytes. With the
+     * revision in this key, each pull-to-refresh wrote every page viewed after it
+     * to disk again under a new key (3–5 MB each, until Coil's size cap evicted
+     * them), and a page whose copy had left OkHttp's 50 MB cache was downloaded
+     * from the service again.
+     */
+    val diskCacheKey: String?
+        get() = imagePath.takeIf { diskCacheable }
 }
-
-internal fun neighborPrefetchRequests(
-    dates: List<LocalDate>,
-    settledPage: Int,
-    latestDate: LocalDate,
-    latestDateStatus: LatestDateStatus,
-    imageRevision: Int
-): List<ArchiveImageRequest> {
-    if (dates.isEmpty()) return emptyList()
-    return sequenceOf(settledPage - 1, settledPage + 1)
-        .filter { it in dates.indices }
-        .map { dates[it] }
-        .distinct()
-        .mapNotNull { date ->
-            archiveImageRequest(date, latestDate, latestDateStatus, imageRevision)
-        }
-        .toList()
-}
-
-/** A Coil request for [request], sized for the preview card. */
-private fun coilRequest(context: Context, request: ArchiveImageRequest, size: IntSize): ImageRequest =
-    ImageRequest.Builder(context)
-        .data("${BauhausApi.BASE_URL}${request.imagePath}")
-        .size(size.width, size.height)
-        .memoryCacheKey(request.cacheKey)
-        .apply {
-            if (request.diskCacheable) {
-                diskCacheKey(request.cacheKey)
-            } else {
-                diskCachePolicy(CachePolicy.DISABLED)
-            }
-        }
-        .build()
 
 internal fun previewImageSizePx(size: IntSize): IntSize {
     val maxWidth = 1600

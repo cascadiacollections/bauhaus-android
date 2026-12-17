@@ -89,11 +89,14 @@ the worker. Two things must hold:
 
 Coil keeps its own disk cache on top of OkHttp's. Coil 3's default
 `CacheStrategy` serves a disk-cache hit **forever**, ignoring `Cache-Control`,
-and it caches 404s too. So a Coil cache key must only ever name an immutable
-URL. The preview loads every confirmed day, the newest included, from
-`/api/<date>` under the key `/api/<date>#<revision>`. `/api/today` is loaded only
-while the newest date is unconfirmed, with Coil's disk cache disabled
-(`archiveImageRequest` in `SettingsScreen.kt`).
+and it caches 404s too (the response is written before its status is checked).
+So a Coil cache key must only ever name an immutable URL, and the app's loader
+uses `SuccessOnlyCacheStrategy` (`data/`), which keeps only 2xx images. The
+preview loads every confirmed day, the newest included, from `/api/<date>`:
+memory key `/api/<date>#<revision>` (a refresh bumps the revision to ask again),
+disk key `/api/<date>` alone, so a refresh does not store every page again.
+`/api/today` is loaded only while the newest date is unconfirmed, with Coil's
+disk cache disabled (`archiveImageRequest` in `SettingsScreen.kt`).
 
 ## Notifications
 
