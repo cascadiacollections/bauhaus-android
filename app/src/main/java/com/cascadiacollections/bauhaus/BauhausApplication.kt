@@ -5,10 +5,12 @@ import android.os.StrictMode
 import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import com.cascadiacollections.bauhaus.data.BauhausApiClient
 import com.cascadiacollections.bauhaus.data.SettingsStore
+import com.cascadiacollections.bauhaus.data.SuccessOnlyCacheStrategy
 import com.cascadiacollections.bauhaus.data.serviceToday
 import com.cascadiacollections.bauhaus.worker.WallpaperWorker
 import java.time.LocalDate
@@ -119,17 +121,21 @@ class BauhausApplication :
      * - AVIF/WebP format negotiation works via the `Accept` header interceptor
      * - OkHttp disk cache is shared (5-min TTL for `/api/today`)
      * - Memory cache uses Coil's default (25 % of heap — plenty for one image)
+     * - Coil's disk cache keeps only images that loaded ([SuccessOnlyCacheStrategy]);
+     *   by default it also kept a `503` and replayed it for good
      *
      * Hardware bitmaps are left enabled: nothing reads pixels back out of a Coil
      * result. The wallpaper path decodes its own software bitmap in
      * [BauhausApi][com.cascadiacollections.bauhaus.data.BauhausApi], and saving to
      * the gallery writes the original bytes without decoding at all.
      */
+    @OptIn(ExperimentalCoilApi::class)
     override fun newImageLoader(context: coil3.PlatformContext): ImageLoader = ImageLoader.Builder(context)
         .components {
             add(
                 OkHttpNetworkFetcherFactory(
-                    callFactory = { container.okHttpClient }
+                    callFactory = { container.okHttpClient },
+                    cacheStrategy = { SuccessOnlyCacheStrategy }
                 )
             )
         }

@@ -89,11 +89,14 @@ the worker. Two things must hold:
 
 Coil keeps its own disk cache on top of OkHttp's. Coil 3's default
 `CacheStrategy` serves a disk-cache hit **forever**, ignoring `Cache-Control`,
-and it caches 404s too. So a Coil cache key must only ever name an immutable
-URL. The preview loads every confirmed day, the newest included, from
-`/api/<date>` under the key `/api/<date>#<revision>`. `/api/today` is loaded only
-while the newest date is unconfirmed, with Coil's disk cache disabled
-(`archiveImageRequest` in `SettingsScreen.kt`).
+and it caches 404s too (the response is written before its status is checked).
+So a Coil cache key must only ever name an immutable URL, and the app's loader
+uses `SuccessOnlyCacheStrategy` (`data/`), which keeps only 2xx images. The
+preview loads every confirmed day, the newest included, from `/api/<date>`:
+memory key `/api/<date>#<revision>` (a refresh bumps the revision to ask again),
+disk key `/api/<date>` alone, so a refresh does not store every page again.
+`/api/today` is loaded only while the newest date is unconfirmed, with Coil's
+disk cache disabled (`archiveImageRequest` in `SettingsScreen.kt`).
 
 ## Notifications
 
@@ -141,6 +144,11 @@ code has deliberate guards worth preserving:
 - The worker skips entirely when today's wallpaper is already set, and gives up
   after 3 attempts.
 - Startup prefetch runs at most once per day.
+- `BauhausApi` runs one request per path at a time (`onePerPath`), so callers
+  that overlap get the second answer from the HTTP cache. The daily worker
+  starts the process cold, and its run and the startup prefetch both read
+  `today.json` and the day's image at once; before this, every cold daily run
+  downloaded the image twice.
 - The Quick Settings tile, the launcher shortcuts, and the first-run path do not
   fetch anything themselves. All go through
   `WallpaperScheduler.requestImmediateUpdate()`, which enqueues *unique* work
