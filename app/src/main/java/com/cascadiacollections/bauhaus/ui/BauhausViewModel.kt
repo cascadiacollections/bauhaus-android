@@ -557,7 +557,6 @@ class BauhausViewModel(
     private fun rebaseToLatest(latest: LocalDate) {
         if (latest == anchorDate) {
             _uiState.update { it.copy(latestDateStatus = LatestDateStatus.CONFIRMED) }
-            requestOlderPageIfAtEnd()
             return
         }
         val previous = anchorDate
