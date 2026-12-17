@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         observeRetryMoments()
-        pendingShortcutAction = intent?.action
+        pendingShortcutAction = launchShortcutAction(intent, savedInstanceState)
         setContent {
             BauhausTheme {
                 val snackbarHostState = remember { SnackbarHostState() }
@@ -331,6 +331,23 @@ class MainActivity : ComponentActivity() {
         const val ACTION_BROWSE_ARCHIVE = "com.cascadiacollections.bauhaus.action.BROWSE_ARCHIVE"
     }
 }
+
+/**
+ * The launcher-shortcut action to act on for the intent [MainActivity] was
+ * created with, or `null`.
+ *
+ * Only a fresh launch counts. A rotation, a theme or font change, or a restore
+ * after process death recreates the activity with the *same* intent; reading
+ * its action again re-ran the shortcut each time. On a Pixel 10, dismissing the
+ * picker that "Browse the archive" opened and then rotating opened it again.
+ * "Set today's" would re-enqueue the wallpaper update the same way, which puts
+ * today's artwork back over an archive day the user had just applied. Reopening
+ * the app from Recents replays the original intent too, flagged
+ * [Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY]; that is not a new tap either.
+ */
+internal fun launchShortcutAction(intent: Intent?, savedInstanceState: Bundle?): String? = intent
+    ?.takeIf { savedInstanceState == null && it.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0 }
+    ?.action
 
 /**
  * The app bar: title, share, and a save shortcut.
