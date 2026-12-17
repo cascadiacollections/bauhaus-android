@@ -1,0 +1,109 @@
+package com.cascadiacollections.bauhaus.ui
+
+import android.app.Application
+import androidx.lifecycle.SavedStateHandle
+import assertk.assertThat
+import assertk.assertions.containsExactly
+import assertk.assertions.isEqualTo
+import com.cascadiacollections.bauhaus.data.ArtworkMetadata
+import com.cascadiacollections.bauhaus.data.serviceToday
+import java.time.Duration
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+
+/**
+ * Between 00:00 UTC and the day's publish the clock's day is not published yet,
+ * so the startup fetch moves the newest page back a day ([BauhausViewModel]'s
+ * `rebaseToLatest`). That move does not wait for the archive lock. An archive
+ * read already in flight then appended days counted from the clock's day,
+ * including the one the move had just put at the top: the pager got the same
+ * day twice, and Compose's pager threw "Key was already used" on the next swipe
+ * (seen on a Pixel 10 at 01:22 UTC).
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class, sdk = [35])
+class BauhausViewModelRebaseRaceTest {
+
+    private lateinit var fakeApi: FakeBauhausApi
+    private lateinit var viewModel: BauhausViewModel
+    private val clockDay = serviceToday()
+    private val published = clockDay.minusDays(1)
+    private val metadataGate = CompletableDeferred<Unit>()
+    private val archiveGate = CompletableDeferred<Unit>()
+
+    @Before
+    fun setUp() {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(31))
+        fakeApi = FakeBauhausApi().apply {
+            metadataToReturn = ArtworkMetadata(title = "Yesterday", publishedDateRaw = published.toString())
+            todayMetadataGate = metadataGate
+            archiveGate = this@BauhausViewModelRebaseRaceTest.archiveGate
+        }
+        viewModel = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            fakeApi,
+            FakeWallpaperScheduler(),
+            SavedStateHandle()
+        )
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `an append in flight when the newest day moves back adds no day twice`() {
+        // The pager's launch read: page 0 is the last page, so it asks for an older day.
+        viewModel.onArchivePageSelected(0)
+        metadataGate.complete(Unit)
+        archiveGate.complete(Unit)
+
+        val state = viewModel.uiState.value
+        assertThat(state.latestDate).isEqualTo(published)
+        assertThat(state.availableDates).containsExactly(published, published.minusDays(1))
+    }
+
+    @Test
+    fun `an append that lands before the newest day moves back leaves an older page to swipe to`() {
+        // This time the read finishes first: clock day, then the published day.
+        archiveGate.complete(Unit)
+        viewModel.onArchivePageSelected(0)
+        assertThat(viewModel.uiState.value.availableDates).containsExactly(clockDay, published)
+
+        metadataGate.complete(Unit)
+
+        // The move back drops the clock's day, which leaves the page on screen
+        // as the only one. The pager only asks for more when a page settles, so
+        // without a new read no swipe could leave it.
+        assertThat(viewModel.uiState.value.availableDates).containsExactly(published, published.minusDays(1))
+    }
+
+    @Test
+    fun `a jump in flight when the newest day moves back adds no day twice`() {
+        val target = clockDay.minusDays(3)
+
+        viewModel.jumpToDate(target)
+        metadataGate.complete(Unit)
+        archiveGate.complete(Unit)
+
+        val state = viewModel.uiState.value
+        assertThat(state.availableDates).containsExactly(published, published.minusDays(1), target)
+        assertThat(state.visibleDate).isEqualTo(target)
+    }
+}

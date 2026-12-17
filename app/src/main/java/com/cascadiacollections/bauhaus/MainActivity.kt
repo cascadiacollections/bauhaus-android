@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.drawable.Icon
+import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -47,6 +48,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.cascadiacollections.bauhaus.data.safeWebUrl
 import com.cascadiacollections.bauhaus.tile.WallpaperTileService
 import com.cascadiacollections.bauhaus.ui.BauhausViewModel
+import com.cascadiacollections.bauhaus.ui.ConnectivityRegain
 import com.cascadiacollections.bauhaus.ui.SettingsScreen
 import com.cascadiacollections.bauhaus.ui.SettingsScreenTestTags
 import com.cascadiacollections.bauhaus.ui.theme.BauhausTheme
@@ -82,7 +84,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        lifecycle.addObserver(viewModel.retryOnReturn)
+        observeRetryMoments()
         pendingShortcutAction = intent?.action
         setContent {
             BauhausTheme {
@@ -145,6 +147,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /**
+     * A failed load is retried when the user comes back to the app, and when the
+     * connection comes back while they are looking at it.
+     */
+    private fun observeRetryMoments() {
+        lifecycle.addObserver(viewModel.retryOnReturn)
+        lifecycle.addObserver(
+            ConnectivityRegain(
+                getSystemService(ConnectivityManager::class.java),
+                viewModel.retryOnReturn::onConnectionRegained
+            )
+        )
     }
 
     @Composable
