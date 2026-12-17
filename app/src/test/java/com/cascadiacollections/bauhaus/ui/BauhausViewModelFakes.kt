@@ -47,8 +47,12 @@ internal class FakeBauhausApi : BauhausApiClient {
     /** Dates whose metadata was actually fetched, in call order. */
     val fetchedMetadataDates: MutableList<LocalDate> = mutableListOf()
 
+    /** When set, [fetchArchivePage] parks until it completes, simulating a slow index read. */
+    var archiveGate: CompletableDeferred<Unit>? = null
+
     override suspend fun fetchArchivePage(before: LocalDate): ArchiveIndexPage {
         archiveRequests += before
+        archiveGate?.await()
         if (throwIOException) throw java.io.IOException("Unable to resolve host")
         if (shouldThrow) throw RuntimeException("Unexpected error")
         val older = generateSequence(before.minusDays(1)) { it.minusDays(1) }

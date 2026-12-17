@@ -129,7 +129,9 @@ class BauhausViewModelTest {
 
         assertThat(vm.uiState.value.latestDate).isEqualTo(published)
         assertThat(vm.uiState.value.visibleDate).isEqualTo(published)
-        assertThat(vm.uiState.value.availableDates).containsExactly(published)
+        // The clock's day is gone. The page on screen is the newest, and the day
+        // before it is read in so there is somewhere to swipe to.
+        assertThat(vm.uiState.value.availableDates).containsExactly(published, published.minusDays(1))
         assertThat(vm.uiState.value.metadata?.title).isEqualTo("Yesterday")
     }
 

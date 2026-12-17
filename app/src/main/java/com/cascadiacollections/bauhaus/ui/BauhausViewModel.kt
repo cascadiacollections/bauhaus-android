@@ -607,6 +607,27 @@ class BauhausViewModel(
         if (movedToLatest && cached == null) {
             loadMetadataForDate(latest)
         }
+        requestOlderPageIfAtEnd()
+    }
+
+    /**
+     * Asks for the next older day when the visible page is the pager's last.
+     *
+     * The pager asks by itself only when a page *settles* as the last one. A
+     * rebase can make the page already on screen the last (a launch before the
+     * day's publish starts on the clock's day, reads the day before it, and is
+     * then moved back to exactly that day, leaving one page), and a launch read
+     * that failed offline is never repeated. Either way the pager was left with
+     * a single page that no swipe could leave until the app restarted.
+     * [appendNextOlderDate] costs a request only past what the index has read.
+     */
+    private fun requestOlderPageIfAtEnd() {
+        val state = _uiState.value
+        if (!state.showFavoritesOnly && !state.reachedArchiveStart &&
+            state.visibleDate == state.availableDates.lastOrNull()
+        ) {
+            archiveAppendRequests.trySend(Unit)
+        }
     }
 
     /**
@@ -795,7 +816,10 @@ class BauhausViewModel(
                     return@withLock
                 }
 
-                allBrowsableDates += appended
+                // Counted from the oldest page as it is now: a rebase while the
+                // read was in flight may have moved it (see newestBeforeLoaded).
+                val oldestNow = allBrowsableDates.lastOrNull() ?: anchorDate
+                allBrowsableDates += appended.filter { it.isBefore(oldestNow) }
                 leaveFavoritesFilterUnlessFavorite(date)
 
                 val cached = metadataByDate[date]
@@ -1085,8 +1109,15 @@ class BauhausViewModel(
      * Only a start that follows leaving the app counts. A rotation or theme
      * change stops and restarts the activity too, and a new activity's first
      * start is the launch itself, whose load is already in flight.
+     *
+     * The connection coming back while the app stays on screen is the other
+     * moment worth a retry: [ConnectivityRegain] calls
+     * [RetryOnReturn.onConnectionRegained] then.
      */
-    val retryOnReturn: DefaultLifecycleObserver = object : DefaultLifecycleObserver {
+    val retryOnReturn = RetryOnReturn()
+
+    /** See [retryOnReturn]. */
+    inner class RetryOnReturn : DefaultLifecycleObserver {
         private var leftApp = false
 
         override fun onStop(owner: LifecycleOwner) {
@@ -1096,6 +1127,17 @@ class BauhausViewModel(
         override fun onStart(owner: LifecycleOwner) {
             if (!leftApp) return
             leftApp = false
+            retryIfLoadFailed()
+        }
+
+        /**
+         * A validated connection appeared after there was none, while the app is
+         * started. On a Pixel 10 the offline error otherwise stayed on screen with
+         * the connection back, for as long as the user looked at it.
+         */
+        fun onConnectionRegained() = retryIfLoadFailed()
+
+        private fun retryIfLoadFailed() {
             val state = _uiState.value
             if (state.metadataLoadFailed && state.metadata == null && !state.isMetadataLoading) {
                 refresh()
@@ -1149,6 +1191,9 @@ class BauhausViewModel(
                     metadataLoadFailed = false
                 ).showingMetadataFor(date, metadata, bumpImageRevision = true)
             }
+            // The service answered, so an archive read that failed with this
+            // load (offline, typically) can be made now.
+            requestOlderPageIfAtEnd()
         } catch (e: Exception) {
             _uiState.update {
                 it.copy(
@@ -1229,9 +1274,8 @@ class BauhausViewModel(
      */
     private suspend fun appendNextOlderDate() {
         archiveMutex.withLock {
-            val oldest = allBrowsableDates.lastOrNull() ?: anchorDate
             val nextOlderDate = try {
-                archiveIndex.newestBefore(oldest)
+                newestBeforeLoaded()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1252,6 +1296,28 @@ class BauhausViewModel(
                     state
                 }
             }
+        }
+    }
+
+    /**
+     * The newest published day older than the pager's oldest page.
+     *
+     * [rebaseToLatest] does not take [archiveMutex], so it can move the oldest
+     * page while the index read is in flight. Before the day's publish the pager
+     * starts on the clock's day, the launch read asks for the day before it, and
+     * the startup fetch then moves the newest page back to that very day. Taking
+     * the answer anyway put the same day in the pager twice, and Compose's pager
+     * crashed on the duplicate key at the next swipe. So the question is asked
+     * again from wherever the pages now end. The index keeps what it read, so the
+     * second asking costs no request.
+     */
+    private suspend fun newestBeforeLoaded(): LocalDate? {
+        var oldest = allBrowsableDates.lastOrNull() ?: anchorDate
+        while (true) {
+            val next = archiveIndex.newestBefore(oldest)
+            val oldestNow = allBrowsableDates.lastOrNull() ?: anchorDate
+            if (oldestNow == oldest) return next
+            oldest = oldestNow
         }
     }
 

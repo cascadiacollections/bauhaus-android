@@ -4,6 +4,11 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!--
+        Already merged in by WorkManager; declared here because MainActivity
+        listens for the connection coming back to retry a failed load.
+    -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <!--
         Only ever used to report on an update the user asked for by hand. The

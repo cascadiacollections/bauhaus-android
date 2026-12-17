@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -110,6 +111,7 @@ object SettingsScreenTestTags {
     const val SHARE_ICON = "share_icon"
     const val DOWNLOAD_ICON = "download_icon"
     const val JUMP_TO_DATE_BUTTON = "jump_to_date_button"
+    const val BACK_TO_NEWEST_BUTTON = "back_to_newest_button"
     const val FAVORITE_BUTTON = "favorite_button"
     const val FAVORITES_FILTER_CHIP = "favorites_filter_chip"
     const val VIEW_SOURCE_BUTTON = "view_source_button"
@@ -349,6 +351,7 @@ fun SettingsScreen(
                 onArchivePageSelect = onArchivePageSelected,
                 onSaveImage = onSaveImage,
                 onRefresh = onRefresh,
+                onJumpToNewest = onJumpToDate,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
             Button(
@@ -473,6 +476,7 @@ private fun ArtworkPreviewCard(
     onArchivePageSelect: (Int) -> Unit,
     onSaveImage: () -> Unit,
     onRefresh: () -> Unit,
+    onJumpToNewest: (LocalDate) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = LocalHapticFeedback.current
@@ -574,12 +578,31 @@ private fun ArtworkPreviewCard(
             )
         }
 
-        Text(
-            text = stringResource(R.string.viewing_date, rememberDisplayDate(uiState.visibleDate)),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.viewing_date, rememberDisplayDate(uiState.visibleDate)),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            // Paging back a month and swiping all the way home again is a lot
+            // of swipes. Not offered under the favourites filter, where the
+            // newest day is usually not a page and the jump would leave it.
+            if (uiState.visibleDate != latestDate && !uiState.showFavoritesOnly) {
+                TextButton(
+                    onClick = { onJumpToNewest(latestDate) },
+                    modifier = Modifier.semantics { testTag = SettingsScreenTestTags.BACK_TO_NEWEST_BUTTON }
+                ) {
+                    Text(stringResource(R.string.back_to_newest))
+                }
+            }
+        }
     }
 }
 
