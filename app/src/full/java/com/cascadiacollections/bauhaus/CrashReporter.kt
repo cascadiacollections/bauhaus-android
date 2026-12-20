@@ -18,8 +18,4 @@ object CrashReporter {
     fun recordException(throwable: Throwable) {
         FirebaseCrashlytics.getInstance().recordException(throwable)
     }
-
-    fun setUserId(id: String) {
-        FirebaseCrashlytics.getInstance().setUserId(id)
-    }
 }

@@ -1,8 +1,6 @@
 package com.cascadiacollections.bauhaus.data
 
 import java.time.LocalDate
-import java.time.OffsetDateTime
-import java.time.ZoneOffset
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -117,15 +115,32 @@ data class ArtworkMetadata(
     val creator: String
         get() = artist.trim().ifBlank { photographer.trim() }
 
-    /** Link to the artwork in the upstream collection, preferring the flat key. */
+    /**
+     * Link to the artwork in the upstream collection, preferring the flat key.
+     * Empty unless it is an absolute http(s) URL ([safeWebUrl]), so the UI hides it.
+     */
     val attributionUrl: String
-        get() = sourceUrl.ifBlank { licenseDetails?.sourceUrl.orEmpty() }
-            .ifBlank { photographerUrl }
-            .trim()
+        get() = safeWebUrl(
+            sourceUrl.ifBlank { licenseDetails?.sourceUrl.orEmpty() }
+                .ifBlank { photographerUrl }
+        )
 
-    /** Link to the licence text, preferring the flat key. */
+    /**
+     * Link to the licence text, preferring the flat key.
+     * Empty unless it is an absolute http(s) URL ([safeWebUrl]), so the UI hides it.
+     */
     val licenseLink: String
-        get() = licenseUrl.ifBlank { licenseDetails?.url.orEmpty() }.trim()
+        get() = safeWebUrl(licenseUrl.ifBlank { licenseDetails?.url.orEmpty() })
+
+    /**
+     * The collection the artwork came from, by name: "The Met" rather than the
+     * service's key `met`. A key this build does not know is shown as it is.
+     */
+    val sourceName: String
+        get() {
+            val key = source.trim().ifBlank { licenseDetails?.source.orEmpty().trim() }
+            return SOURCE_NAMES[key.lowercase()] ?: key
+        }
 
     /** Human-readable licence name (`CC0-1.0`, `Unsplash License`, …). */
     val licenseLabel: String
@@ -157,7 +172,7 @@ data class ServiceHealth(
 ) {
     /** Latest date the service reports as published, or `null` when it has none. */
     val latestDate: LocalDate?
-        get() = date.takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+        get() = date.toIsoDateOrNull()
 
     /** `true` only when the service considers today's artwork published and current. */
     val isCurrent: Boolean
@@ -180,9 +195,18 @@ data class ServiceHealth(
  * @property dates ISO dates, newest first.
  * @property next Service-relative URL of the following (older) page, absent on
  *   the last one.
+ * @property oldest The archive's first day, the same on every page (bauhaus#229).
+ *   Read it through [archiveStart], which validates it.
  */
 @Serializable
-data class ArchiveIndexPage(val dates: List<String> = emptyList(), val next: String? = null) {
+data class ArchiveIndexPage(
+    val dates: List<String> = emptyList(),
+    val next: String? = null,
+    val oldest: String? = null
+) {
+    /** [oldest] as a date, or `null` when it is missing or not believable; see [parseArchiveStart]. */
+    fun archiveStart(today: LocalDate): LocalDate? = parseArchiveStart(oldest, today)
+
     /** [dates] parsed, newest first; entries that are not ISO dates are dropped. */
     val publishedDates: List<LocalDate>
         get() = dates.mapNotNull { it.toIsoDateOrNull() }
@@ -192,11 +216,34 @@ data class ArchiveIndexPage(val dates: List<String> = emptyList(), val next: Str
         get() = !next.isNullOrBlank()
 }
 
-/** This string as an ISO `yyyy-MM-dd` date, or `null` when it is not one. */
-private fun String.toIsoDateOrNull(): LocalDate? =
-    trim().takeIf { it.isNotEmpty() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+/**
+ * Display names for the metadata `source` keys, one per fetcher in the
+ * pipeline's `src/fetch.py`. The Worker's Atom feed keeps the same list
+ * (`SOURCE_NAMES` in `worker/src/feed.ts`); add a key to both.
+ */
+private val SOURCE_NAMES = mapOf(
+    "met" to "The Met",
+    "artic" to "Art Institute of Chicago",
+    "unsplash" to "Unsplash"
+)
 
-/** The UTC calendar day of this ISO-8601 timestamp with offset, or `null` when it is not one. */
-private fun String.toUtcDateOrNull(): LocalDate? = trim().takeIf { it.isNotEmpty() }?.let {
-    runCatching { OffsetDateTime.parse(it).withOffsetSameInstant(ZoneOffset.UTC).toLocalDate() }.getOrNull()
+/** This string, trimmed, as an exact ISO `yyyy-MM-dd` date ([parseIsoDay]), or `null` when it is not one. */
+private fun String.toIsoDateOrNull(): LocalDate? = parseIsoDay(trim())
+
+/** The UTC calendar day of this ISO-8601 timestamp with offset ([parseUtcDayOfTimestamp]), or `null`. */
+private fun String.toUtcDateOrNull(): LocalDate? = parseUtcDayOfTimestamp(trim())
+
+private val WEB_URL = Regex("^https?://[^\\s/?#]+(?:[/?#]\\S*)?$", RegexOption.IGNORE_CASE)
+
+/**
+ * [value], trimmed, when it is an absolute `http`/`https` URL with a host; `""` otherwise.
+ *
+ * Metadata links come from upstream collections and are opened with
+ * `ACTION_VIEW`, so a `javascript:`, `file:`, `content:` or `intent:` URL must
+ * never reach an intent (`file:` would also throw `FileUriExposedException`).
+ * This mirrors the service's `safeUrl` in the worker's `feed.ts`.
+ */
+fun safeWebUrl(value: String): String {
+    val trimmed = value.trim()
+    return if (WEB_URL.matches(trimmed)) trimmed else ""
 }

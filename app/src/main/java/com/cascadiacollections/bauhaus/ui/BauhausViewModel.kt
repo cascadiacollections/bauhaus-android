@@ -1,5 +1,6 @@
 package com.cascadiacollections.bauhaus.ui
 
+import android.app.Activity
 import android.app.Application
 import android.app.WallpaperManager
 import android.content.ContentValues
@@ -10,6 +11,8 @@ import android.provider.MediaStore
 import androidx.annotation.StringRes
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
@@ -20,6 +23,7 @@ import com.cascadiacollections.bauhaus.AppContainerProvider
 import com.cascadiacollections.bauhaus.CrashReporter
 import com.cascadiacollections.bauhaus.R
 import com.cascadiacollections.bauhaus.WallpaperScheduler
+import com.cascadiacollections.bauhaus.data.ARCHIVE_START
 import com.cascadiacollections.bauhaus.data.ArchiveIndex
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
 import com.cascadiacollections.bauhaus.data.BauhausApi
@@ -38,6 +42,8 @@ import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import java.util.LinkedHashMap
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -51,9 +57,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Aspect ratio the preview card uses until the service tells us the artwork's real shape. */
 const val FALLBACK_ASPECT_RATIO = 4f / 3f
@@ -86,6 +94,9 @@ data class ShareArtworkEvent(val uri: Uri, val text: String)
  * Every field drives a corresponding UI element in [SettingsScreen]; Compose
  * recomposes only the affected subtree when a single field changes.
  *
+ * @property wallpaperTarget Which screen(s) receive newly applied wallpapers.
+ * @property schedulingEnabled Whether the daily periodic worker is enabled.
+ * @property lastUpdated ISO date string of the last applied artwork, or `null`.
  * @property latestDate The newest date the service has published. The UI needs
  *   this — not the device clock — to know when a page should be requested as
  *   `/api/today` rather than `/api/<date>`.
@@ -95,6 +106,24 @@ data class ShareArtworkEvent(val uri: Uri, val text: String)
  *   metadata that carries variant dimensions and then held for the session. Each
  *   day's artwork has its own dimensions, so recomputing this per page would
  *   resize the card under the user's finger as they swipe.
+ * @property visibleDate Currently displayed artwork date in the pager.
+ * @property availableDates Ordered list of dates currently browsable in the pager.
+ * @property reachedArchiveStart `true` once the pager can grow no older: it holds the
+ *   archive's oldest page, or the oldest day within [BauhausViewModel.MAX_BROWSE_DEPTH_DAYS].
+ * @property archiveStart The archive's first day: the `oldest` the service reports
+ *   on `/api/archive` once a page has been read and the value passed
+ *   [parseArchiveStart][com.cascadiacollections.bauhaus.data.parseArchiveStart],
+ *   [ARCHIVE_START] until then or when it did not.
+ * @property metadata Loaded metadata for [visibleDate], or `null` while loading/unavailable.
+ * @property isMetadataLoading `true` while metadata for [visibleDate] is in flight.
+ * @property metadataLoadFailed `true` if loading metadata for [visibleDate] failed.
+ * @property isSettingWallpaper `true` while applying the visible artwork as wallpaper.
+ * @property isRefreshing `true` while a pull-to-refresh gesture is in flight.
+ * @property isSavingImage `true` while saving the visible artwork to the gallery.
+ * @property imageRevision Monotonic counter bumped on refresh to bypass stale Coil memory keys.
+ * @property isFavorite `true` if [visibleDate] is in [favoriteDates].
+ * @property showFavoritesOnly `true` when the pager is filtered to [favoriteDates].
+ * @property favoriteDates Set of dates the user has favorited.
  */
 data class UiState(
     val wallpaperTarget: WallpaperTarget = WallpaperTarget.BOTH,
@@ -106,6 +135,7 @@ data class UiState(
     val visibleDate: LocalDate = serviceToday(),
     val availableDates: List<LocalDate> = listOf(serviceToday()),
     val reachedArchiveStart: Boolean = false,
+    val archiveStart: LocalDate = ARCHIVE_START,
     val metadata: ArtworkMetadata? = null,
     val isMetadataLoading: Boolean = true,
     val metadataLoadFailed: Boolean = false,
@@ -116,10 +146,44 @@ data class UiState(
     val isFavorite: Boolean = false,
     val showFavoritesOnly: Boolean = false,
     val favoriteDates: Set<LocalDate> = emptySet()
-)
+) {
+    /** The days the archive date picker offers; see [archiveDateRange]. */
+    val pickableDates: DateSpan
+        get() = archiveDateRange(latestDate, archiveStart)
+}
 
 /**
- * Drives the [SettingsScreen] UI by combining [SettingsRepository] flows with
+ * An inclusive span of days. `java.time.LocalDate` is a `Comparable<ChronoLocalDate>`,
+ * not a `Comparable<LocalDate>`, so Kotlin's `..` cannot make a range of it.
+ */
+data class DateSpan(val first: LocalDate, val last: LocalDate) {
+    operator fun contains(date: LocalDate): Boolean = !date.isBefore(first) && !date.isAfter(last)
+
+    /** [date], or the nearer end of the span when it falls outside. */
+    fun clamp(date: LocalDate): LocalDate = when {
+        date.isBefore(first) -> first
+        date.isAfter(last) -> last
+        else -> date
+    }
+}
+
+/**
+ * The days a jump can reach: from the archive's first day ([archiveStart],
+ * [UiState.archiveStart]) to [newest], the newest published day
+ * ([UiState.latestDate], the same day the pager starts at).
+ *
+ * The start is also held to [BauhausViewModel.MAX_BROWSE_DEPTH_DAYS] before
+ * [newest], which [BauhausViewModel.jumpToDate] refuses past. With a clock set
+ * before [archiveStart], the span is [newest] alone rather than empty.
+ */
+internal fun archiveDateRange(newest: LocalDate, archiveStart: LocalDate = ARCHIVE_START): DateSpan {
+    val depthLimit = newest.minusDays(BauhausViewModel.MAX_BROWSE_DEPTH_DAYS)
+    val oldest = if (archiveStart.isAfter(depthLimit)) archiveStart else depthLimit
+    return DateSpan(first = if (oldest.isAfter(newest)) newest else oldest, last = newest)
+}
+
+/**
+ * Drives the [SettingsScreen] UI by combining [SettingsStore] flows with
  * transient action state (loading spinners, snackbar events).
  *
  * ## Dependency injection
@@ -157,6 +221,11 @@ class BauhausViewModel(
     private val savedState: SavedStateHandle,
     private val wallpaperSetter: WallpaperSetter = SystemWallpaperSetter
 ) : AndroidViewModel(application) {
+    /**
+     * Most days one jump may add below the oldest loaded page, which keeps a jump
+     * to one archive index read. Repeated jumps and swipes can go further, down to
+     * [MAX_BROWSE_DEPTH_DAYS].
+     */
     private val maxJumpExpansionDays: Long = 730
 
     /**
@@ -170,8 +239,12 @@ class BauhausViewModel(
 
     private val archiveMutex = Mutex()
 
-    /** Which older days exist. Guarded by [archiveMutex]. */
-    private val archiveIndex = ArchiveIndex(api::fetchArchivePage)
+    /**
+     * Which older days exist, and where the archive starts. Guarded by
+     * [archiveMutex]. Every page read, whatever asked for it, hands its reported
+     * start to [UiState.archiveStart].
+     */
+    private val archiveIndex = ArchiveIndex(api::fetchArchivePage, onStartReported = ::adoptArchiveStart)
 
     private val metadataByDate = object : LinkedHashMap<LocalDate, ArtworkMetadata>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<LocalDate, ArtworkMetadata>): Boolean =
@@ -200,10 +273,10 @@ class BauhausViewModel(
     private val refreshCooldownMs: Long = 30_000L
     private var lastRefreshAt: Long = 0L
 
-    /** Pull-to-refresh gestures, served one at a time by the collector in [init]. */
+    /** Pull-to-refresh gestures, served one at a time by the collector in the initializer. */
     private val refreshRequests = requestChannel()
 
-    /** Pager-reached-the-end signals, served one at a time by the collector in [init]. */
+    /** Pager-reached-the-end signals, served one at a time by the collector in the initializer. */
     private val archiveAppendRequests = requestChannel()
 
     private fun getString(@StringRes resId: Int): String = getApplication<Application>().getString(resId)
@@ -250,8 +323,8 @@ class BauhausViewModel(
         viewModelScope.launch {
             settings.favorites.collect { favStrings ->
                 val favDates = favStrings.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
-                var metadataDateToLoad: LocalDate? = null
-                _uiState.update { state ->
+                val previousVisible = _uiState.value.visibleDate
+                val updated = _uiState.updateAndGet { state ->
                     val newAvailableDates = if (state.showFavoritesOnly) {
                         favDates.sortedDescending()
                     } else {
@@ -262,19 +335,21 @@ class BauhausViewModel(
                     } else {
                         state.visibleDate
                     }
+                    val dateChanged = newVisibleDate != state.visibleDate
                     val cached = metadataByDate[newVisibleDate]
-                    if (cached == null) {
-                        metadataDateToLoad = newVisibleDate
-                    }
                     state.copy(
                         visibleDate = newVisibleDate,
-                        metadata = cached,
+                        metadata = cached ?: if (dateChanged) null else state.metadata,
+                        isMetadataLoading = if (dateChanged) cached == null else state.isMetadataLoading,
+                        metadataLoadFailed = if (dateChanged) false else state.metadataLoadFailed,
                         isFavorite = newVisibleDate in favDates,
                         favoriteDates = favDates,
                         availableDates = newAvailableDates
                     )
                 }
-                metadataDateToLoad?.let { loadMetadataForDate(it, force = false) }
+                if (updated.visibleDate != previousVisible && updated.metadata == null) {
+                    loadMetadataForDate(updated.visibleDate)
+                }
             }
         }
         viewModelScope.launch {
@@ -390,6 +465,9 @@ class BauhausViewModel(
     private suspend fun fetchLatestMetadata(): Pair<LocalDate, ArtworkMetadata> {
         val metadata = api.fetchTodayMetadata()
         val published = metadata.publishedDate
+        // Cached before re-anchoring, so a rebase that moves the visible page to
+        // this day finds its metadata instead of fetching it again.
+        published?.let { metadataByDate[it] = metadata }
         val confirmed = _uiState.value.latestDateStatus == LatestDateStatus.CONFIRMED
         when {
             published == null -> _uiState.update { it.copy(latestDateStatus = it.latestDateStatus.settled()) }
@@ -411,11 +489,16 @@ class BauhausViewModel(
      * it stays seeded from the clock and corrected by the startup fetch. A
      * restored span that no longer makes sense against it is dropped rather than
      * trusted.
+     *
+     * The span is accepted up to [MAX_BROWSE_DEPTH_DAYS], the same bound
+     * [jumpToDate] and [appendNextOlderDate] keep, so any span the pager could
+     * have reached comes back. The bound also caps this loop and the saved
+     * skipped-dates array.
      */
     private fun restoreBrowsingState() {
         val restoredOldest = savedState.get<String>(KEY_OLDEST_BROWSED_DATE)?.toLocalDateOrNull()
         val span = restoredOldest?.let { ChronoUnit.DAYS.between(it, anchorDate) }
-        if (span != null && span in 0..maxJumpExpansionDays) {
+        if (span != null && span in 0..MAX_BROWSE_DEPTH_DAYS) {
             val skipped = savedState.get<LongArray>(KEY_SKIPPED_DATES)
                 ?.mapTo(HashSet()) { LocalDate.ofEpochDay(it) }
                 .orEmpty()
@@ -447,7 +530,7 @@ class BauhausViewModel(
         // isMetadataLoading, so the card would settle into "no metadata, not
         // loading, not failed" and render nothing at all.
         if (restoredVisible != anchorDate) {
-            loadMetadataForDate(restoredVisible, force = false)
+            loadMetadataForDate(restoredVisible)
         }
     }
 
@@ -456,9 +539,20 @@ class BauhausViewModel(
      *
      * When the user has not browsed away from the initial page yet, the whole
      * pager is re-seeded so the single visible page carries the service's date
-     * rather than the clock's guess. Once they have paged or jumped, only
-     * [UiState.latestDate] moves — silently yanking the visible page out from
-     * under them would be worse than a one-day-off label.
+     * rather than the clock's guess. Once they have paged or jumped, a newer
+     * [latest] is added as a page at the newest end and the visible page stays
+     * the same *day*: silently yanking it out from under them would be worse
+     * than a page they have yet to swipe to. The pager keys its pages by date,
+     * so the page on screen does not move when the index of its day does. Days
+     * between the old newest and [latest] are filled in from the archive index
+     * ([fillPublishedDaysBetween]).
+     *
+     * The exception is a move *backwards*. Pages newer than [latest] were built
+     * from the clock's guess — a pager restored after process death is rebuilt
+     * down from [serviceToday], which before the day's publish names a day the
+     * service does not have. Such a page can only 404, and Coil keeps that 404
+     * under the day's immutable cache key, so it is dropped; a visible page among
+     * them moves to [latest].
      */
     private fun rebaseToLatest(latest: LocalDate) {
         if (latest == anchorDate) {
@@ -469,20 +563,148 @@ class BauhausViewModel(
         anchorDate = latest
 
         val untouched = allBrowsableDates == listOf(previous)
-        if (untouched) {
-            allBrowsableDates = listOf(latest)
-        }
-        _uiState.update { state ->
-            if (untouched && state.availableDates == listOf(previous)) {
-                state.copy(
+        rebaseBrowsableDates(previous, latest, untouched)
+        val cached = metadataByDate[latest]
+        val visibleBefore = _uiState.value.visibleDate
+        val updated = _uiState.updateAndGet { state ->
+            when {
+                untouched && state.availableDates == listOf(previous) -> state.copy(
                     latestDate = latest,
                     latestDateStatus = LatestDateStatus.CONFIRMED,
                     availableDates = listOf(latest),
                     visibleDate = latest,
                     isFavorite = latest in state.favoriteDates
                 )
-            } else {
-                state.copy(latestDate = latest, latestDateStatus = LatestDateStatus.CONFIRMED)
+
+                // Moved either way after browsing. Forward, the new day is a
+                // new page and the visible day stays put; back, a visible page
+                // on a day the service does not have moves to [latest].
+                !state.showFavoritesOnly -> {
+                    val confirmed = state.copy(
+                        latestDate = latest,
+                        latestDateStatus = LatestDateStatus.CONFIRMED,
+                        availableDates = allBrowsableDates
+                    )
+                    if (state.visibleDate.isAfter(latest)) {
+                        confirmed.copy(
+                            visibleDate = latest,
+                            metadata = cached,
+                            isMetadataLoading = cached == null,
+                            metadataLoadFailed = false,
+                            isFavorite = latest in state.favoriteDates
+                        )
+                    } else {
+                        confirmed
+                    }
+                }
+
+                else -> state.copy(latestDate = latest, latestDateStatus = LatestDateStatus.CONFIRMED)
+            }
+        }
+        // Only a page moved here by this rebase needs loading; one already on
+        // [latest] has its own load in flight or done.
+        val movedToLatest = visibleBefore.isAfter(latest) && updated.visibleDate == latest
+        if (movedToLatest && cached == null) {
+            loadMetadataForDate(latest)
+        }
+        requestOlderPageIfAtEnd()
+    }
+
+    /**
+     * Asks for the next older day when the visible page is the pager's last.
+     *
+     * The pager asks by itself only when a page *settles* as the last one. A
+     * rebase can make the page already on screen the last (a launch before the
+     * day's publish starts on the clock's day, reads the day before it, and is
+     * then moved back to exactly that day, leaving one page), and a launch read
+     * that failed offline is never repeated. Either way the pager was left with
+     * a single page that no swipe could leave until the app restarted.
+     * [appendNextOlderDate] costs a request only past what the index has read.
+     */
+    private fun requestOlderPageIfAtEnd() {
+        val state = _uiState.value
+        if (!state.showFavoritesOnly && !state.reachedArchiveStart &&
+            state.visibleDate == state.availableDates.lastOrNull()
+        ) {
+            archiveAppendRequests.trySend(Unit)
+        }
+    }
+
+    /**
+     * Moves [allBrowsableDates] from newest day [previous] to [latest]; see
+     * [rebaseToLatest] for the three cases.
+     */
+    private fun rebaseBrowsableDates(previous: LocalDate, latest: LocalDate, untouched: Boolean) {
+        allBrowsableDates = when {
+            untouched -> listOf(latest)
+            latest.isBefore(previous) -> listOf(latest) + allBrowsableDates.filter { it.isBefore(latest) }
+            else -> listOf(latest) + allBrowsableDates
+        }
+        if (!untouched && previous.plusDays(1).isBefore(latest)) {
+            viewModelScope.launch { fillPublishedDaysBetween(older = previous, newer = latest) }
+        }
+    }
+
+    /**
+     * Adds the days published strictly between [older] and [newer], which are
+     * adjacent pages after the newest date moved forward by more than one day.
+     *
+     * Without this those days would be left out of the pager, and persisted as
+     * days the service never published. Inserted between the two, so the page on
+     * screen keeps its day. A failure leaves the gap; it costs nothing to retry
+     * later, and an error snackbar for a background fill would only confuse.
+     */
+    private suspend fun fillPublishedDaysBetween(older: LocalDate, newer: LocalDate) {
+        archiveMutex.withLock {
+            val between = try {
+                archiveIndex.publishedBetween(from = older.plusDays(1), until = newer)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withLock
+            }
+            val newerIndex = allBrowsableDates.indexOf(newer)
+            // Only while the two are still neighbours: a later rebase may have
+            // rebuilt the list since this was launched.
+            if (between.isEmpty() || newerIndex < 0 || allBrowsableDates.getOrNull(newerIndex + 1) != older) {
+                return@withLock
+            }
+            allBrowsableDates = allBrowsableDates.take(newerIndex + 1) + between +
+                allBrowsableDates.drop(newerIndex + 1)
+            _uiState.update { state ->
+                if (state.showFavoritesOnly) state else state.copy(availableDates = allBrowsableDates)
+            }
+        }
+    }
+
+    private fun adoptArchiveStart(start: LocalDate) {
+        _uiState.update { if (it.archiveStart == start) it else it.copy(archiveStart = start) }
+    }
+
+    /**
+     * Makes sure the archive's first day has been asked for, for the date picker.
+     * Called when the picker opens.
+     *
+     * Usually free: the pager's first swipe-to-the-end check, which runs on
+     * launch, has already read the archive's newest page and with it `oldest`.
+     * This reads that page only when nothing has read one yet (the favourites
+     * filter was on, or that read failed). It goes through the shared HTTP cache
+     * like every other archive read, and the index keeps the page, so a later
+     * swipe does not ask again.
+     *
+     * A failure is silent: the picker keeps [ARCHIVE_START], which is right for
+     * the archive as it stands, and the pager reports its own failures.
+     */
+    fun loadArchiveStart() {
+        viewModelScope.launch {
+            archiveMutex.withLock {
+                try {
+                    archiveIndex.start(top = anchorDate)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // Offline or a bad response: the fallback start stands.
+                }
             }
         }
     }
@@ -518,7 +740,23 @@ class BauhausViewModel(
             )
         }
         if (cached == null) {
-            loadMetadataForDate(date, force = false)
+            loadMetadataForDate(date)
+        }
+    }
+
+    /**
+     * Shows every day again when the favourites filter is on and [date] is not a
+     * favourite, so a jump lands on a page the pager has. Otherwise the pager
+     * fell back to its first page and showed one artwork while the caption, the
+     * metadata card and "Set Now" described and applied [date].
+     */
+    private fun leaveFavoritesFilterUnlessFavorite(date: LocalDate) {
+        _uiState.update {
+            if (it.showFavoritesOnly && date !in it.favoriteDates) {
+                it.copy(showFavoritesOnly = false, availableDates = allBrowsableDates)
+            } else {
+                it
+            }
         }
     }
 
@@ -530,7 +768,9 @@ class BauhausViewModel(
      * [maxJumpExpansionDays] — and appends only the days that were published.
      * Publishing has gaps, so appending every calendar day in the span would leave
      * pages for days with no artwork that could never load. Metadata for the
-     * appended pages loads lazily as the user reaches them.
+     * appended pages loads lazily as the user reaches them. Dates more than
+     * [MAX_BROWSE_DEPTH_DAYS] before [anchorDate] are refused, so the pager never
+     * holds a span that [restoreBrowsingState] would drop.
      *
      * Everything that reads the pager's extent does so inside [archiveMutex]: an
      * append that lands while this is queued moves the oldest loaded day.
@@ -542,6 +782,7 @@ class BauhausViewModel(
         viewModelScope.launch {
             archiveMutex.withLock {
                 if (date in allBrowsableDates) {
+                    leaveFavoritesFilterUnlessFavorite(date)
                     selectDate(date)
                     return@withLock
                 }
@@ -554,7 +795,9 @@ class BauhausViewModel(
                     return@withLock
                 }
 
-                if (ChronoUnit.DAYS.between(date, oldestLoaded) > maxJumpExpansionDays) {
+                if (ChronoUnit.DAYS.between(date, oldestLoaded) > maxJumpExpansionDays ||
+                    ChronoUnit.DAYS.between(date, anchorDate) > MAX_BROWSE_DEPTH_DAYS
+                ) {
                     _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.error_archive_jump_too_far)))
                     return@withLock
                 }
@@ -573,7 +816,11 @@ class BauhausViewModel(
                     return@withLock
                 }
 
-                allBrowsableDates = allBrowsableDates + appended
+                // Counted from the oldest page as it is now: a rebase while the
+                // read was in flight may have moved it (see newestBeforeLoaded).
+                val oldestNow = allBrowsableDates.lastOrNull() ?: anchorDate
+                allBrowsableDates += appended.filter { it.isBefore(oldestNow) }
+                leaveFavoritesFilterUnlessFavorite(date)
 
                 val cached = metadataByDate[date]
                 _uiState.update {
@@ -587,7 +834,7 @@ class BauhausViewModel(
                     )
                 }
                 if (cached == null) {
-                    loadMetadataForDate(date, force = false)
+                    loadMetadataForDate(date)
                 }
             }
         }
@@ -621,32 +868,32 @@ class BauhausViewModel(
      * sorted favorites list; exiting restores [allBrowsableDates].
      */
     fun toggleFavoritesFilter() {
-        var metadataDateToLoad: LocalDate? = null
-        _uiState.update { state ->
-            val newShowFavoritesOnly = !state.showFavoritesOnly
-            val newAvailableDates = if (newShowFavoritesOnly) {
-                state.favoriteDates.sortedDescending()
-            } else {
-                allBrowsableDates
-            }
-            val newVisibleDate = if (newAvailableDates.contains(state.visibleDate)) {
-                state.visibleDate
-            } else {
-                newAvailableDates.firstOrNull() ?: state.visibleDate
-            }
-            val cached = metadataByDate[newVisibleDate]
-            if (cached == null) {
-                metadataDateToLoad = newVisibleDate
-            }
-            state.copy(
-                showFavoritesOnly = newShowFavoritesOnly,
-                availableDates = newAvailableDates,
-                visibleDate = newVisibleDate,
-                metadata = cached,
-                isFavorite = newVisibleDate in state.favoriteDates
-            )
+        val previousVisible = _uiState.value.visibleDate
+        val updated = _uiState.updateAndGet { it.withToggledFavoritesFilter() }
+        if (updated.metadata == null && (updated.visibleDate != previousVisible || !updated.isMetadataLoading)) {
+            loadMetadataForDate(updated.visibleDate)
         }
-        metadataDateToLoad?.let { loadMetadataForDate(it, force = false) }
+    }
+
+    private fun UiState.withToggledFavoritesFilter(): UiState {
+        val newShowFavoritesOnly = !showFavoritesOnly
+        val newAvailableDates = if (newShowFavoritesOnly) favoriteDates.sortedDescending() else allBrowsableDates
+        val newVisibleDate = if (visibleDate in newAvailableDates) {
+            visibleDate
+        } else {
+            newAvailableDates.firstOrNull() ?: visibleDate
+        }
+        val dateChanged = newVisibleDate != visibleDate
+        val cached = metadataByDate[newVisibleDate]
+        return copy(
+            showFavoritesOnly = newShowFavoritesOnly,
+            availableDates = newAvailableDates,
+            visibleDate = newVisibleDate,
+            metadata = cached ?: if (dateChanged) null else metadata,
+            isMetadataLoading = if (dateChanged) cached == null else isMetadataLoading,
+            metadataLoadFailed = if (dateChanged) false else metadataLoadFailed,
+            isFavorite = newVisibleDate in favoriteDates
+        )
     }
 
     /**
@@ -734,7 +981,11 @@ class BauhausViewModel(
 
     fun shareCurrentArtwork() {
         val snapshot = _uiState.value
-        val path = if (snapshot.visibleDate == anchorDate) {
+        // A confirmed day links its own immutable URL. /api/today changes daily, so
+        // a link to it shows tomorrow's artwork beside today's title.
+        val path = if (snapshot.visibleDate == anchorDate &&
+            snapshot.latestDateStatus != LatestDateStatus.CONFIRMED
+        ) {
             "/api/today"
         } else {
             BauhausApi.imagePath(snapshot.visibleDate)
@@ -763,9 +1014,6 @@ class BauhausViewModel(
         if (_uiState.value.isSavingImage) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingImage = true) }
-            val resolver = getApplication<Application>().contentResolver
-            var pendingUri: Uri? = null
-            var saveSucceeded = false
             try {
                 val visibleDate = _uiState.value.visibleDate
                 // The same route the preview used, so what is saved is what is shown.
@@ -781,20 +1029,35 @@ class BauhausViewModel(
                     "image/webp" -> "webp"
                     else -> "jpg"
                 }
-                val displayName = "bauhaus_$visibleDate.$extension"
+                val uri = persistImageToMediaStore(
+                    bytes = bytes,
+                    displayName = "bauhaus_$visibleDate.$extension",
+                    mimeType = mimeType
+                )
+                _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.image_saved), uri))
+            } catch (e: Exception) {
+                emitError(e, R.string.error_save_image)
+            } finally {
+                _uiState.update { it.copy(isSavingImage = false) }
+            }
+        }
+    }
 
-                val contentValues = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
-                    put(MediaStore.Images.Media.MIME_TYPE, mimeType)
-                    put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Bauhaus")
-                    put(MediaStore.Images.Media.IS_PENDING, 1)
-                }
+    private suspend fun persistImageToMediaStore(bytes: ByteArray, displayName: String, mimeType: String): Uri =
+        withContext(Dispatchers.IO) {
+            val resolver = getApplication<Application>().contentResolver
+            val contentValues = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Bauhaus")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
 
-                val uri = checkNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)) {
-                    "MediaStore insert returned null"
-                }
-                pendingUri = uri
-
+            val uri = checkNotNull(resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, contentValues)) {
+                "MediaStore insert returned null"
+            }
+            var saveSucceeded = false
+            try {
                 checkNotNull(resolver.openOutputStream(uri)) {
                     "Failed to open output stream for URI: $uri"
                 }.use { it.write(bytes) }
@@ -803,20 +1066,16 @@ class BauhausViewModel(
                 contentValues.put(MediaStore.Images.Media.IS_PENDING, 0)
                 resolver.update(uri, contentValues, null, null)
                 saveSucceeded = true
-                _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.image_saved), uri))
-            } catch (e: Exception) {
-                emitError(e, R.string.error_save_image)
+                uri
             } finally {
                 if (!saveSucceeded) {
-                    pendingUri?.let { uri ->
+                    withContext(NonCancellable) {
                         runCatching { resolver.delete(uri, null, null) }
                             .onFailure { CrashReporter.recordException(it) }
                     }
                 }
-                _uiState.update { it.copy(isSavingImage = false) }
             }
         }
-    }
 
     /**
      * Requests a refresh of the visible artwork's metadata (pull-to-refresh).
@@ -832,6 +1091,58 @@ class BauhausViewModel(
      */
     fun refresh() {
         refreshRequests.trySend(Unit)
+    }
+
+    /**
+     * Retries the visible page when its metadata failed to load, as the user comes
+     * back to the app. [MainActivity][com.cascadiacollections.bauhaus.MainActivity]
+     * adds it to its lifecycle.
+     *
+     * Without this, a launch that failed (offline, or a service error) left
+     * "Couldn't load artwork details" and an empty preview on screen after the
+     * user returned with a working connection, until they found pull-to-refresh
+     * (bauhaus-tv#11 had the same bug). It goes through [refresh], so the
+     * in-flight and cooldown guards still apply, and a success bumps
+     * [UiState.imageRevision], which reloads the failed image too. A page that
+     * loaded, or one still loading, costs nothing: no request is made.
+     *
+     * Only a start that follows leaving the app counts. A rotation or theme
+     * change stops and restarts the activity too, and a new activity's first
+     * start is the launch itself, whose load is already in flight.
+     *
+     * The connection coming back while the app stays on screen is the other
+     * moment worth a retry: [ConnectivityRegain] calls
+     * [RetryOnReturn.onConnectionRegained] then.
+     */
+    val retryOnReturn = RetryOnReturn()
+
+    /** See [retryOnReturn]. */
+    inner class RetryOnReturn : DefaultLifecycleObserver {
+        private var leftApp = false
+
+        override fun onStop(owner: LifecycleOwner) {
+            if ((owner as? Activity)?.isChangingConfigurations != true) leftApp = true
+        }
+
+        override fun onStart(owner: LifecycleOwner) {
+            if (!leftApp) return
+            leftApp = false
+            retryIfLoadFailed()
+        }
+
+        /**
+         * A validated connection appeared after there was none, while the app is
+         * started. On a Pixel 10 the offline error otherwise stayed on screen with
+         * the connection back, for as long as the user looked at it.
+         */
+        fun onConnectionRegained() = retryIfLoadFailed()
+
+        private fun retryIfLoadFailed() {
+            val state = _uiState.value
+            if (state.metadataLoadFailed && state.metadata == null && !state.isMetadataLoading) {
+                refresh()
+            }
+        }
     }
 
     /**
@@ -880,6 +1191,9 @@ class BauhausViewModel(
                     metadataLoadFailed = false
                 ).showingMetadataFor(date, metadata, bumpImageRevision = true)
             }
+            // The service answered, so an archive read that failed with this
+            // load (offline, typically) can be made now.
+            requestOlderPageIfAtEnd()
         } catch (e: Exception) {
             _uiState.update {
                 it.copy(
@@ -892,14 +1206,12 @@ class BauhausViewModel(
         }
     }
 
-    private fun loadMetadataForDate(date: LocalDate, force: Boolean) {
-        if (!force) {
-            metadataByDate[date]?.let { cached ->
-                _uiState.update {
-                    if (it.visibleDate == date) it.copy(metadata = cached) else it
-                }
-                return
+    private fun loadMetadataForDate(date: LocalDate) {
+        metadataByDate[date]?.let { cached ->
+            _uiState.update {
+                if (it.visibleDate == date) it.copy(metadata = cached) else it
             }
+            return
         }
 
         viewModelScope.launch {
@@ -949,7 +1261,9 @@ class BauhausViewModel(
      * 2026), and treating the first missing day as the start of the archive
      * stranded the pager there for good. The index is read a page at a time and
      * kept, so this costs a request only when it reaches past what has been read.
-     * [UiState.reachedArchiveStart] is set only when the index has nothing older.
+     * [UiState.reachedArchiveStart] is set when the index has nothing older, or
+     * when the next older day is more than [MAX_BROWSE_DEPTH_DAYS] before
+     * [anchorDate].
      *
      * Serves one request from [archiveAppendRequests]; because that collection is
      * sequential, appends cannot overlap each other and no "already appending"
@@ -960,20 +1274,21 @@ class BauhausViewModel(
      */
     private suspend fun appendNextOlderDate() {
         archiveMutex.withLock {
-            val oldest = allBrowsableDates.lastOrNull() ?: anchorDate
             val nextOlderDate = try {
-                archiveIndex.newestBefore(oldest)
+                newestBeforeLoaded()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 emitError(e, R.string.error_refresh)
                 return@withLock
             }
-            if (nextOlderDate == null) {
+            if (nextOlderDate == null ||
+                ChronoUnit.DAYS.between(nextOlderDate, anchorDate) > MAX_BROWSE_DEPTH_DAYS
+            ) {
                 _uiState.update { it.copy(reachedArchiveStart = true) }
                 return@withLock
             }
-            allBrowsableDates = allBrowsableDates + nextOlderDate
+            allBrowsableDates += nextOlderDate
             _uiState.update { state ->
                 if (!state.showFavoritesOnly) {
                     state.copy(availableDates = allBrowsableDates)
@@ -981,6 +1296,28 @@ class BauhausViewModel(
                     state
                 }
             }
+        }
+    }
+
+    /**
+     * The newest published day older than the pager's oldest page.
+     *
+     * [rebaseToLatest] does not take [archiveMutex], so it can move the oldest
+     * page while the index read is in flight. Before the day's publish the pager
+     * starts on the clock's day, the launch read asks for the day before it, and
+     * the startup fetch then moves the newest page back to that very day. Taking
+     * the answer anyway put the same day in the pager twice, and Compose's pager
+     * crashed on the duplicate key at the next swipe. So the question is asked
+     * again from wherever the pages now end. The index keeps what it read, so the
+     * second asking costs no request.
+     */
+    private suspend fun newestBeforeLoaded(): LocalDate? {
+        var oldest = allBrowsableDates.lastOrNull() ?: anchorDate
+        while (true) {
+            val next = archiveIndex.newestBefore(oldest)
+            val oldestNow = allBrowsableDates.lastOrNull() ?: anchorDate
+            if (oldestNow == oldest) return next
+            oldest = oldestNow
         }
     }
 
@@ -1054,6 +1391,15 @@ class BauhausViewModel(
     }
 
     companion object {
+        /**
+         * How far before [anchorDate] the pager may reach, by any mix of jumps and
+         * swipes. It bounds the restored span, the restore loop, and the saved
+         * skipped-dates array (at most one entry per day, 8 bytes each). The
+         * service's archive starts in 2026, so this is not a limit users meet in
+         * practice for years; it only has to agree everywhere.
+         */
+        internal const val MAX_BROWSE_DEPTH_DAYS = 3_650L
+
         private const val MAX_METADATA_CACHE_SIZE = 256
         private const val HTTP_NOT_FOUND = 404
 

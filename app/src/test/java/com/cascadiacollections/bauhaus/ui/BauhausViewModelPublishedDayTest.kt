@@ -4,14 +4,18 @@ import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import assertk.assertThat
 import assertk.assertions.containsExactly
+import assertk.assertions.hasSize
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNull
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
+import com.cascadiacollections.bauhaus.data.BauhausApi
 import com.cascadiacollections.bauhaus.data.serviceToday
 import java.time.Duration
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -178,5 +182,169 @@ class BauhausViewModelPublishedDayTest {
         assertThat(setter.calls).isEqualTo(1)
         assertThat(fakeApi.todayImageCalls).isEqualTo(1)
         assertThat(vm.uiState.value.lastUpdated).isNull()
+    }
+
+    @Test
+    fun `a restore before the day is published drops the unpublished day from the pager`() {
+        // The process died while browsing and is restored between 00:00 UTC and
+        // the day's publish. The pager is rebuilt down from the clock's day, which
+        // the service has not published. When the service names yesterday, that
+        // page must go: it can only 404, and Coil keeps the 404 under the day's
+        // immutable cache key, so the page stayed blank even after publishing.
+        val today = serviceToday()
+        val published = today.minusDays(1)
+        val api = FakeBauhausApi().apply {
+            metadataToReturn = ArtworkMetadata(title = "Yesterday", publishedDateRaw = published.toString())
+        }
+        val vm = viewModelWith(
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to today.minusDays(2).toString(),
+                    "oldest_browsed_date" to today.minusDays(3).toString()
+                )
+            ),
+            api
+        )
+
+        assertThat(vm.uiState.value.latestDate).isEqualTo(published)
+        assertThat(vm.uiState.value.availableDates).containsExactly(
+            published,
+            today.minusDays(2),
+            today.minusDays(3)
+        )
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(today.minusDays(2))
+    }
+
+    @Test
+    fun `a restored page on the unpublished day moves to the newest published one`() {
+        val today = serviceToday()
+        val published = today.minusDays(1)
+        val api = FakeBauhausApi().apply {
+            metadataToReturn = ArtworkMetadata(title = "Yesterday", publishedDateRaw = published.toString())
+        }
+        val vm = viewModelWith(
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to today.toString(),
+                    "oldest_browsed_date" to today.minusDays(2).toString()
+                )
+            ),
+            api
+        )
+
+        assertThat(vm.uiState.value.availableDates).containsExactly(published, today.minusDays(2))
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(published)
+        assertThat(vm.uiState.value.metadata?.title).isEqualTo("Yesterday")
+    }
+
+    @Test
+    fun `sharing the newest confirmed artwork links its own date, not today`() = runTest {
+        // /api/today changes daily. A link to it shows tomorrow's artwork beside
+        // today's title and artist in the shared text.
+        val published = serviceToday().minusDays(1)
+        val api = FakeBauhausApi().apply {
+            metadataToReturn = ArtworkMetadata(
+                title = "Water Lilies",
+                artist = "Monet",
+                publishedDateRaw = published.toString()
+            )
+        }
+        val vm = viewModelWith(SavedStateHandle(), api)
+        val events = mutableListOf<ShareArtworkEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.shareArtworkEvent.collect { events.add(it) }
+        }
+
+        vm.shareCurrentArtwork()
+
+        assertThat(events).hasSize(1)
+        assertThat(events[0].uri.toString()).isEqualTo("${BauhausApi.BASE_URL}/api/$published")
+        assertThat(events[0].text).isEqualTo("Water Lilies — Monet\n${BauhausApi.BASE_URL}/api/$published")
+    }
+
+    // ── a newer day found on refresh ────────────────────────────────────────
+
+    /**
+     * A view model whose service has published [published], with the user having
+     * paged once into the archive and come back to the newest page.
+     */
+    private fun browsedViewModel(published: LocalDate, api: FakeBauhausApi): BauhausViewModel {
+        api.metadataToReturn = ArtworkMetadata(title = "Newest", publishedDateRaw = published.toString())
+        val vm = viewModelWith(SavedStateHandle(), api)
+        // Reaching the last page appends the next older day each time.
+        vm.onArchivePageSelected(0)
+        vm.onArchivePageSelected(1)
+        vm.onArchivePageSelected(0)
+        assertThat(vm.uiState.value.availableDates)
+            .containsExactly(published, published.minusDays(1), published.minusDays(2))
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(published)
+        return vm
+    }
+
+    @Test
+    fun `a newer day found on refresh after browsing gets a page without moving the visible one`() {
+        val today = serviceToday()
+        val api = FakeBauhausApi()
+        val vm = browsedViewModel(today.minusDays(2), api)
+
+        api.metadataToReturn = ArtworkMetadata(title = "Next day", publishedDateRaw = today.minusDays(1).toString())
+        vm.refresh()
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(today.minusDays(1))
+        assertThat(state.availableDates).containsExactly(
+            today.minusDays(1),
+            today.minusDays(2),
+            today.minusDays(3),
+            today.minusDays(4)
+        )
+        // Kept by day, not by index: the page on screen is now at index 1.
+        assertThat(state.visibleDate).isEqualTo(today.minusDays(2))
+        assertThat(state.metadata?.title).isEqualTo("Newest")
+        assertThat(state.availableDates.indexOf(state.visibleDate)).isEqualTo(1)
+    }
+
+    @Test
+    fun `a jump of several days fills in the published days between`() {
+        val today = serviceToday()
+        val api = FakeBauhausApi().apply { missingDates += today.minusDays(3) }
+        val vm = browsedViewModel(today.minusDays(5), api)
+
+        api.metadataToReturn = ArtworkMetadata(publishedDateRaw = today.minusDays(1).toString())
+        vm.refresh()
+
+        // today-3 was never published, so it gets no page that could only 404.
+        assertThat(vm.uiState.value.availableDates).containsExactly(
+            today.minusDays(1),
+            today.minusDays(2),
+            today.minusDays(4),
+            today.minusDays(5),
+            today.minusDays(6),
+            today.minusDays(7)
+        )
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(today.minusDays(5))
+    }
+
+    @Test
+    fun `a newer day found while filtered to favorites appears when the filter is lifted`() {
+        val today = serviceToday()
+        val api = FakeBauhausApi()
+        val vm = browsedViewModel(today.minusDays(2), api)
+        vm.toggleFavorite()
+        vm.toggleFavoritesFilter()
+        assertThat(vm.uiState.value.availableDates).containsExactly(today.minusDays(2))
+
+        api.metadataToReturn = ArtworkMetadata(publishedDateRaw = today.minusDays(1).toString())
+        vm.refresh()
+        assertThat(vm.uiState.value.availableDates).containsExactly(today.minusDays(2))
+
+        vm.toggleFavoritesFilter()
+        assertThat(vm.uiState.value.availableDates).containsExactly(
+            today.minusDays(1),
+            today.minusDays(2),
+            today.minusDays(3),
+            today.minusDays(4)
+        )
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(today.minusDays(2))
     }
 }

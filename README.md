@@ -1,5 +1,7 @@
 # Bauhaus
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/cascadiacollections/bauhaus-android/badge)](https://scorecard.dev/viewer/?uri=github.com/cascadiacollections/bauhaus-android)
+
 A daily artwork wallpaper app for Android.
 
 Each morning the [bauhaus service](https://github.com/cascadiacollections/bauhaus)
@@ -36,7 +38,7 @@ sets it as your wallpaper.
 | Min SDK | 35 (Android 15) |
 | compileSdk / targetSdk | 37 |
 | JDK | 21 (Temurin — pinned in `.mise.toml`) |
-| Android SDK | `platforms;android-37.0`, `build-tools;37.0.0` |
+| Android SDK | `platforms;android-37.1`, `build-tools;37.0.0` |
 
 Authoritative versions live in [`gradle/libs.versions.toml`](gradle/libs.versions.toml);
 this table is a summary, so prefer the catalog if they ever disagree.
@@ -51,8 +53,8 @@ there is no bare `assembleDebug` or `testDebugUnitTest`.
 
 | Flavor | Contents |
 |--------|----------|
-| `foss` | No Google or proprietary dependencies. This is what CI builds, releases, and ships. |
-| `full` | Adds Firebase Crashlytics and Analytics. Not built by CI. |
+| `foss` | No Google or proprietary dependencies. This is what CI builds, releases, and ships. F-Droid builds this flavor too. |
+| `full` | Adds Firebase Crashlytics and Analytics. CI compiles it as a check; it is never released. |
 
 Build types: `debug`, `release`, and `benchmark` (a non-debuggable release used by
 the macrobenchmark module).
@@ -132,6 +134,21 @@ Locally, copy [`keystore.properties.example`](keystore.properties.example) to
 In CI the equivalent environment variables take precedence: `KEYSTORE_PATH`,
 `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`.
 
+## F-Droid
+
+F-Droid builds the `foss` release and signs the APK. Reproduce that build locally
+with the application id suffix from the listing recipe. The suffix installs the
+app as `com.cascadiacollections.bauhaus.foss`, beside the Play application id
+`com.cascadiacollections.bauhaus`:
+
+```bash
+./gradlew assembleFossRelease -Pbauhaus.applicationIdSuffix=.foss
+```
+
+The APK is written under `app/build/outputs/apk/foss/release/`. With no keystore
+configured it is unsigned, as described above. The listing recipe is
+[`fdroid/com.cascadiacollections.bauhaus.foss.yml`](fdroid/com.cascadiacollections.bauhaus.foss.yml).
+
 ## Project Structure
 
 | Module | Description |
@@ -147,8 +164,11 @@ get wrong:
 - **Artwork is keyed by UTC date**, published at 04:00 UTC. The device clock names
   a different day than the service does for part of every day, so the app never
   calls `LocalDate.now()`. It seeds from `serviceToday()` and then anchors to the
-  `date` the service itself returns in `/api/today.json`. See
-  [`ServiceCalendar.kt`](app/src/main/java/com/cascadiacollections/bauhaus/data/ServiceCalendar.kt).
+  publish day the service itself returns in `/api/today.json`: `published_date`,
+  falling back to the UTC day of `generated_at`. The `date` field is the
+  artwork's own date (`"ca. 1750"`), not the publish day. See
+  [`ServiceCalendar.kt`](app/src/main/java/com/cascadiacollections/bauhaus/data/ServiceCalendar.kt)
+  and `ArtworkMetadata.publishedDate`.
 - **Image responses `Vary: Accept`.** Every image request must carry the same
   `Accept` header or Coil and the API layer cache-miss each other and double the
   request count. An OkHttp interceptor enforces this — see

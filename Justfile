@@ -70,7 +70,8 @@ build-full:
 
 # Run the macrobenchmarks / regenerate the baseline profile.
 # Requires a connected device or running emulator — there is no Gradle-managed
-# device configured for :benchmark.
+# device configured for :benchmark. On a phone that has the app, read
+# docs/benchmarks.md first: a plain run installs over that copy and removes it.
 benchmark:
     ./gradlew :benchmark:connectedBenchmarkAndroidTest --no-daemon
 

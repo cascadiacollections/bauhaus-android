@@ -20,16 +20,14 @@ class StartupBenchmark {
 
     @Test
     fun startupCold() = benchmarkRule.measureRepeated(
-        packageName = "com.cascadiacollections.bauhaus",
+        packageName = targetPackage,
         metrics = listOf(StartupTimingMetric(), FrameTimingMetric()),
-        iterations = 3,
+        iterations = 5,
         startupMode = StartupMode.COLD,
         compilationMode = CompilationMode.Full(),
-        setupBlock = {
-            pressHome()
-            startActivityAndWait()
-        }
+        setupBlock = { pressHome() }
     ) {
-        // The benchmark runner already launches the app for us; keep this block empty.
+        // The start has to happen here: only this block is traced and measured.
+        startActivityAndWait()
     }
 }

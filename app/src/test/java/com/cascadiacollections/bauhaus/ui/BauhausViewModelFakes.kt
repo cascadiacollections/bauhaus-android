@@ -11,6 +11,7 @@ import com.cascadiacollections.bauhaus.data.ServiceHealth
 import com.cascadiacollections.bauhaus.data.SettingsRepository
 import com.cascadiacollections.bauhaus.data.WallpaperSetter
 import com.cascadiacollections.bauhaus.data.WallpaperTarget
+import java.time.Duration
 import java.time.LocalDate
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
@@ -40,11 +41,18 @@ internal class FakeBauhausApi : BauhausApiClient {
     /** Dates per archive page, mirroring the service's `?limit=`. */
     var archivePageSize = 1000
 
+    /** The `oldest` every archive page reports; `null` like the Worker before bauhaus#229. */
+    var archiveOldest: String? = null
+
     /** Dates whose metadata was actually fetched, in call order. */
     val fetchedMetadataDates: MutableList<LocalDate> = mutableListOf()
 
+    /** When set, [fetchArchivePage] parks until it completes, simulating a slow index read. */
+    var archiveGate: CompletableDeferred<Unit>? = null
+
     override suspend fun fetchArchivePage(before: LocalDate): ArchiveIndexPage {
         archiveRequests += before
+        archiveGate?.await()
         if (throwIOException) throw java.io.IOException("Unable to resolve host")
         if (shouldThrow) throw RuntimeException("Unexpected error")
         val older = generateSequence(before.minusDays(1)) { it.minusDays(1) }
@@ -54,7 +62,8 @@ internal class FakeBauhausApi : BauhausApiClient {
         val dates = page.take(archivePageSize)
         return ArchiveIndexPage(
             dates = dates.map(LocalDate::toString),
-            next = if (page.size > archivePageSize) "/api/archive?before=${dates.last()}" else null
+            next = if (page.size > archivePageSize) "/api/archive?before=${dates.last()}" else null,
+            oldest = archiveOldest
         )
     }
 
@@ -121,17 +130,27 @@ internal class FakeBauhausApi : BauhausApiClient {
         return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
     }
 
+    /** Number of times [fetchTodayImageRaw] or [fetchImageRawForDate] has been called. */
+    var rawImageCalls = 0
+
+    /** When set, raw image fetches park until it completes. */
+    var rawImageGate: CompletableDeferred<Unit>? = null
+
     override suspend fun fetchTodayImageRaw(): Pair<ByteArray, String> {
+        rawImageCalls++
+        rawImageGate?.await()
         if (throwIOException) throw java.io.IOException("Unable to resolve host")
         if (shouldThrow) throw RuntimeException("Unexpected error")
-        return byteArrayOf(0) to "image/jpeg"
+        return byteArrayOf(1, 2, 3) to "image/jpeg"
     }
 
     override suspend fun fetchImageRawForDate(date: LocalDate): Pair<ByteArray, String> {
+        rawImageCalls++
+        rawImageGate?.await()
         if (throwIOException) throw java.io.IOException("Unable to resolve host")
         if (shouldThrow) throw RuntimeException("Unexpected error")
         if (missingDates.contains(date)) throw BauhausHttpException(404, "/api/$date")
-        return byteArrayOf(0) to "image/jpeg"
+        return byteArrayOf(1, 2, 3) to "image/jpeg"
     }
 }
 
@@ -159,6 +178,10 @@ internal class FakeWallpaperScheduler : WallpaperScheduler {
     override fun requestImmediateUpdate() {
         immediateRequests++
     }
+
+    override fun scheduleCatchUp(delay: Duration, rephase: Boolean) = Unit
+
+    override fun rephaseDaily() = Unit
 }
 
 internal class FakeSettingsRepository(context: Context) : SettingsRepository(context) {

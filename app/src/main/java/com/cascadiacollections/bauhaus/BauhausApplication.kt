@@ -5,10 +5,15 @@ import android.os.StrictMode
 import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
+import coil3.annotation.ExperimentalCoilApi
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
+import com.cascadiacollections.bauhaus.data.BauhausApiClient
+import com.cascadiacollections.bauhaus.data.SettingsStore
+import com.cascadiacollections.bauhaus.data.SuccessOnlyCacheStrategy
 import com.cascadiacollections.bauhaus.data.serviceToday
 import com.cascadiacollections.bauhaus.worker.WallpaperWorker
+import java.time.LocalDate
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -112,21 +117,25 @@ class BauhausApplication :
     /**
      * Provides the app-wide [ImageLoader] for Coil's `AsyncImage`.
      *
-     * Uses the shared [com.cascadiacollections.bauhaus.data.HttpModule] client so that:
+     * Uses the shared [HttpModule][com.cascadiacollections.bauhaus.data.HttpModule] client so that:
      * - AVIF/WebP format negotiation works via the `Accept` header interceptor
      * - OkHttp disk cache is shared (5-min TTL for `/api/today`)
      * - Memory cache uses Coil's default (25 % of heap — plenty for one image)
+     * - Coil's disk cache keeps only images that loaded ([SuccessOnlyCacheStrategy]);
+     *   by default it also kept a `503` and replayed it for good
      *
      * Hardware bitmaps are left enabled: nothing reads pixels back out of a Coil
      * result. The wallpaper path decodes its own software bitmap in
      * [BauhausApi][com.cascadiacollections.bauhaus.data.BauhausApi], and saving to
      * the gallery writes the original bytes without decoding at all.
      */
+    @OptIn(ExperimentalCoilApi::class)
     override fun newImageLoader(context: coil3.PlatformContext): ImageLoader = ImageLoader.Builder(context)
         .components {
             add(
                 OkHttpNetworkFetcherFactory(
-                    callFactory = { container.okHttpClient }
+                    callFactory = { container.okHttpClient },
+                    cacheStrategy = { SuccessOnlyCacheStrategy }
                 )
             )
         }
@@ -136,17 +145,12 @@ class BauhausApplication :
 
     // -- WorkManager --
 
-    /** Enqueues (or keeps) the daily periodic wallpaper worker. */
-    fun scheduleWallpaperWorker() {
-        container.wallpaperScheduler.scheduleDaily()
-    }
-
     /** Only schedules the worker if the user has not disabled daily updates. */
     private fun scheduleWallpaperWorkerIfEnabled() {
         appScope.launch {
             val enabled = container.settingsRepository.schedulingEnabled.first()
             if (enabled) {
-                scheduleWallpaperWorker()
+                container.wallpaperScheduler.scheduleDaily()
             }
         }
     }
@@ -170,35 +174,23 @@ class BauhausApplication :
     }
 
     /**
-     * Opportunistically warms the HTTP cache with the newest artwork once per day
-     * so the first foreground render can hit local cache on the happy path.
-     *
-     * Warms the URL the preview will actually load: the newest page requests
-     * `/api/<date>` once `/api/today.json` has named the day (see
-     * `archiveImageRequest` in `SettingsScreen`), so that is what is fetched here.
-     * The metadata request is the one the screen makes on startup anyway, and is
-     * served from cache when it does.
-     *
-     * Skips when the wallpaper was already set today (image already cached) or
-     * when prefetch already ran today.
+     * Opportunistically warms the HTTP cache with the newest artwork so the first
+     * foreground render can hit local cache on the happy path. See
+     * [prefetchNewestImage].
      */
     private fun prefetchTodayImageIfNeeded() {
         val settings = container.settingsRepository
         val api = container.bauhausApi
         appScope.launch {
-            val today = serviceToday().toString()
-            val lastUpdated = settings.lastUpdated.first()
-            if (lastUpdated == today) return@launch
-            if (settings.getLastPrefetchedDate() == today) return@launch
+            val today = serviceToday()
             try {
-                val published = api.fetchTodayMetadata().publishedDate
-                if (published != null) api.fetchImageRawForDate(published) else api.fetchTodayImageRaw()
-                settings.setLastPrefetchedDate(today)
-                AppLogger.info(
-                    TAG,
-                    AppLogger.Event("startup_prefetch_success", mapOf("date" to today)),
-                    "Prefetched today's image into cache"
-                )
+                if (prefetchNewestImage(settings, api, today)) {
+                    AppLogger.info(
+                        TAG,
+                        AppLogger.Event("startup_prefetch_success", mapOf("date" to "$today")),
+                        "Prefetched today's image into cache"
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -206,10 +198,44 @@ class BauhausApplication :
                 // goes to the network. Never escalated beyond a warning.
                 AppLogger.warn(
                     TAG,
-                    AppLogger.Event("startup_prefetch_failure", mapOf("date" to today)),
+                    AppLogger.Event("startup_prefetch_failure", mapOf("date" to "$today")),
                     "Failed to prefetch today's image: ${e.message}"
                 )
             }
         }
     }
+}
+
+/**
+ * Fetches the newest artwork's image once, so it is in the HTTP cache before
+ * the preview asks for it. Returns `true` when it downloaded an image.
+ *
+ * Warms the URL the preview will actually load: the newest page requests
+ * `/api/<date>` once `/api/today.json` has named the day (see
+ * `archiveImageRequest` in `SettingsScreen`), so that is what is fetched here.
+ * The metadata request is the one the screen makes on startup anyway, and is
+ * served from cache when it does.
+ *
+ * Skips without a request when the wallpaper or a prefetch already covered
+ * [today], and skips the image when the day the service names is one already
+ * applied or prefetched.
+ *
+ * The stamp is the day whose image was fetched, not [today], for the same reason
+ * as the worker's `lastUpdated`: before the 04:00 UTC publish the service is
+ * still on yesterday. Stamping the clock's day there made every later start
+ * that UTC day skip, so a device opened in the evening west of UTC never warmed
+ * the next morning's artwork.
+ */
+internal suspend fun prefetchNewestImage(settings: SettingsStore, api: BauhausApiClient, today: LocalDate): Boolean {
+    val todayKey = today.toString()
+    val lastUpdated = settings.lastUpdated.first()
+    val lastPrefetched = settings.getLastPrefetchedDate()
+    if (lastUpdated == todayKey || lastPrefetched == todayKey) return false
+    val published = api.fetchTodayMetadata().publishedDate
+    val alreadyCached = published != null && published.toString() in setOf(lastUpdated, lastPrefetched)
+    if (!alreadyCached) {
+        if (published != null) api.fetchImageRawForDate(published) else api.fetchTodayImageRaw()
+        settings.setLastPrefetchedDate(published?.toString() ?: todayKey)
+    }
+    return !alreadyCached
 }

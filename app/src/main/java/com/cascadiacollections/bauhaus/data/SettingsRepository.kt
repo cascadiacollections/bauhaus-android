@@ -66,9 +66,16 @@ open class SettingsRepository(private val dataStore: DataStore<Preferences>) : S
         val FAVORITES = stringSetPreferencesKey("favorites")
     }
 
-    /** Which screen(s) the wallpaper should be applied to. */
+    /**
+     * Which screen(s) the wallpaper should be applied to.
+     *
+     * A stored name this build does not know (written by a newer version, then
+     * downgraded) reads as the default. `valueOf` threw on it, failing every
+     * collector of this flow: the app crashed on start and the worker never ran.
+     */
     override val wallpaperTarget: Flow<WallpaperTarget> = dataStore.data.map { prefs ->
-        prefs[Keys.WALLPAPER_TARGET]?.let { WallpaperTarget.valueOf(it) } ?: WallpaperTarget.BOTH
+        val stored = prefs[Keys.WALLPAPER_TARGET]
+        WallpaperTarget.entries.firstOrNull { it.name == stored } ?: WallpaperTarget.BOTH
     }
 
     /** Whether the daily periodic WorkManager job is enabled. */

@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Download glyph, vendored so the app does not depend on
-    material-icons-extended for a single icon. Core carries Share, Favorite, and
-    FavoriteBorder; it has no download equivalent.
+    Download glyph, vendored as a local vector drawable.
 
     Two subpaths: a downward arrow (shaft + head) and the tray line beneath it.
 -->

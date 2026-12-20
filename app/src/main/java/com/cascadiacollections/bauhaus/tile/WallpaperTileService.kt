@@ -6,8 +6,10 @@ import androidx.annotation.StringRes
 import com.cascadiacollections.bauhaus.AppContainerProvider
 import com.cascadiacollections.bauhaus.AppLogger
 import com.cascadiacollections.bauhaus.R
-import com.cascadiacollections.bauhaus.data.serviceToday
+import com.cascadiacollections.bauhaus.expectedNewestPublishedDay
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneOffset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -27,9 +29,12 @@ import kotlinx.coroutines.launch
  * work item, and the retry ceiling is unchanged.
  *
  * Tile state is read from the same `lastUpdated` stamp the worker writes and
- * compared against [serviceToday] rather than `LocalDate.now()`, so the tile
- * agrees with the UTC day the service keys artwork by. Anything else would show
- * "Up to date" on a device east of UTC for a day the service has not published.
+ * compared against the newest day the service has published, by UTC
+ * ([expectedNewestPublishedDay]). Not `LocalDate.now()`, which shows "Up to date"
+ * east of UTC for a day the service has not published. And not the UTC calendar
+ * day, which showed "Tap to update" from 00:00 UTC until the publish while the
+ * wallpaper was already the newest art. The tile asks the service nothing: it
+ * is redrawn every time the shade opens.
  */
 class WallpaperTileService : TileService() {
 
@@ -55,7 +60,7 @@ class WallpaperTileService : TileService() {
                 )
                 null
             }
-            applyState(tileStateFor(lastUpdated, serviceToday()))
+            applyState(tileStateFor(lastUpdated, Instant.now()))
         }
     }
 
@@ -92,12 +97,22 @@ internal data class TileState(val active: Boolean, @param:StringRes val subtitle
 /**
  * Maps the persisted `lastUpdated` stamp onto tile state.
  *
+ * Up to date when the stamp is the newest published day or later, up to the UTC
+ * day. Before the publish that accepts both yesterday and today: the wallpaper
+ * may have been set from either, depending on when the app last ran.
+ *
  * @param lastUpdated ISO date of the last successful wallpaper set, or `null`.
- * @param today The service's current UTC day, from [serviceToday].
+ * @param now The current instant; the days are taken from it in UTC.
  */
-internal fun tileStateFor(lastUpdated: String?, today: LocalDate): TileState =
-    if (lastUpdated != null && lastUpdated == today.toString()) {
+internal fun tileStateFor(lastUpdated: String?, now: Instant): TileState {
+    val stamp = lastUpdated?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+    val utcToday = now.atOffset(ZoneOffset.UTC).toLocalDate()
+    val upToDate = stamp != null &&
+        !stamp.isBefore(expectedNewestPublishedDay(now)) &&
+        !stamp.isAfter(utcToday)
+    return if (upToDate) {
         TileState(active = true, subtitleRes = R.string.tile_subtitle_up_to_date)
     } else {
         TileState(active = false, subtitleRes = R.string.tile_subtitle_tap_to_update)
     }
+}

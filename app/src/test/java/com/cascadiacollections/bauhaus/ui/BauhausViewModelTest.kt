@@ -129,7 +129,9 @@ class BauhausViewModelTest {
 
         assertThat(vm.uiState.value.latestDate).isEqualTo(published)
         assertThat(vm.uiState.value.visibleDate).isEqualTo(published)
-        assertThat(vm.uiState.value.availableDates).containsExactly(published)
+        // The clock's day is gone. The page on screen is the newest, and the day
+        // before it is read in so there is somewhere to swipe to.
+        assertThat(vm.uiState.value.availableDates).containsExactly(published, published.minusDays(1))
         assertThat(vm.uiState.value.metadata?.title).isEqualTo("Yesterday")
     }
 
@@ -728,7 +730,6 @@ class BauhausViewModelTest {
         assertThat(events).hasSize(1)
         assertThat(events[0].uri).isNotNull()
         assertThat(events[0].text).isEqualTo("${BauhausApi.BASE_URL}/api/today")
-        assertThat(events[0].text).isEqualTo("${BauhausApi.BASE_URL}/api/today")
     }
 
     // ── toggleFavorite ───────────────────────────────────────────────────────
@@ -783,5 +784,19 @@ class BauhausViewModelTest {
 
         assertThat(viewModel.uiState.value.showFavoritesOnly).isFalse()
         assertThat(viewModel.uiState.value.availableDates).containsExactly(today, older)
+    }
+
+    @Test
+    fun `toggleFavoritesFilter loads metadata when switching to uncached favorite`() = runTest {
+        val today = viewModel.uiState.value.visibleDate
+        val olderFavorite = today.minusDays(3)
+        fakeApi.dateMetadata[olderFavorite] = ArtworkMetadata(title = "Favorite Piece", artist = "Paul Klee")
+        fakeSettings.toggleFavorite(olderFavorite.toString())
+
+        viewModel.toggleFavoritesFilter()
+
+        assertThat(viewModel.uiState.value.visibleDate).isEqualTo(olderFavorite)
+        assertThat(viewModel.uiState.value.metadata?.title).isEqualTo("Favorite Piece")
+        assertThat(viewModel.uiState.value.isMetadataLoading).isFalse()
     }
 }

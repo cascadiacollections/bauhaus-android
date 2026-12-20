@@ -4,11 +4,22 @@ plugins {
 
 android {
     namespace = "com.cascadiacollections.bauhaus.benchmark"
-    compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdk {
+        version = release(libs.versions.compileSdk.get().toInt()) {
+            minorApiLevel = libs.versions.compileSdkMinor.get().toInt()
+        }
+    }
 
     defaultConfig {
         minSdk = libs.versions.minSdk.get().toInt()
-        testInstrumentationRunner = "androidx.benchmark.junit4.AndroidBenchmarkRunner"
+        // foss is the flavor that ships; without a choice the build cannot pick one.
+        missingDimensionStrategy("mode", "foss")
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // The app's package for this build: the same suffix property :app reads, so
+        // -Pbauhaus.applicationIdSuffix=.foss benchmarks a copy that installs beside
+        // the phone's own app instead of over it. See docs/benchmarks.md.
+        testInstrumentationRunnerArguments["bauhausPackage"] = "com.cascadiacollections.bauhaus" +
+            providers.gradleProperty("bauhaus.applicationIdSuffix").orElse("").get()
     }
 
     buildTypes {
@@ -24,12 +35,18 @@ android {
 }
 
 kotlin {
+    jvmToolchain(21)
     compilerOptions {
         jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
     }
 }
 
 dependencies {
+    // Patched minimum for Wire, which benchmark-common pulls in transitively.
+    constraints {
+        implementation(libs.wire.runtime.benchmark)
+        implementation(libs.wire.runtime.jvm.benchmark)
+    }
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.junit)
     implementation(libs.androidx.test.runner)

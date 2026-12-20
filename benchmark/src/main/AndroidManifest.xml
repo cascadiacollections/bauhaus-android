@@ -1,2 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The benchmarks start the app by package, so they must be able to see it. -->
+    <queries>
+        <package android:name="com.cascadiacollections.bauhaus" />
+        <package android:name="com.cascadiacollections.bauhaus.foss" />
+    </queries>
+</manifest>

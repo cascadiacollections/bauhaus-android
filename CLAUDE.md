@@ -31,6 +31,13 @@ claim is true of `foss` and would be false if `full` were ever shipped.
 Flavor-specific source sets: `app/src/foss/` and `app/src/full/` each provide a
 `CrashReporter` with the same API — a no-op and a Crashlytics-backed one.
 
+F-Droid builds that same `foss` release unsigned and signs it. The recipe in
+`fdroid/com.cascadiacollections.bauhaus.foss.yml` passes
+`-Pbauhaus.applicationIdSuffix=.foss`, which installs as
+`com.cascadiacollections.bauhaus.foss` beside the Play app. Play and nightly
+builds keep `com.cascadiacollections.bauhaus` by omitting that property. Do not
+add a second flavor, a shared package id, or a reproducible-build setup for it.
+
 ## The UTC-date contract (read before touching dates)
 
 The service keys every artwork by **UTC** date and publishes at 04:00 UTC.
@@ -50,6 +57,11 @@ The service keys every artwork by **UTC** date and publishes at 04:00 UTC.
   archive key and `generated_at` from the same UTC clock, so for every entry
   they name the same day. `date` comes last because an artwork whose own date
   is ISO-formatted (`"2019-05-03"`) would otherwise read as published that day.
+- Every service date is parsed through `parseIsoDay` or `parseUtcDayOfTimestamp`
+  (`data/ServiceCalendar.kt`), never bare `LocalDate.parse` / `OffsetDateTime.parse`.
+  `java.time` reads a signed year of up to nine digits (`+12026-12-16`), and a
+  publish day like that re-anchors browsing. Both demand an exact `yyyy-MM-dd`
+  (followed by `T` for a timestamp).
 - Between 00:00 and ~04:00 UTC the current UTC day is genuinely not published
   yet. That is what `/api/health` is for — it reports `stale`/`unhealthy` with the
   newest date the service does have. It is consulted only after a metadata fetch
@@ -77,11 +89,14 @@ the worker. Two things must hold:
 
 Coil keeps its own disk cache on top of OkHttp's. Coil 3's default
 `CacheStrategy` serves a disk-cache hit **forever**, ignoring `Cache-Control`,
-and it caches 404s too. So a Coil cache key must only ever name an immutable
-URL. The preview loads every confirmed day, the newest included, from
-`/api/<date>` under the key `/api/<date>#<revision>`. `/api/today` is loaded only
-while the newest date is unconfirmed, with Coil's disk cache disabled
-(`archiveImageRequest` in `SettingsScreen.kt`).
+and it caches 404s too (the response is written before its status is checked).
+So a Coil cache key must only ever name an immutable URL, and the app's loader
+uses `SuccessOnlyCacheStrategy` (`data/`), which keeps only 2xx images. The
+preview loads every confirmed day, the newest included, from `/api/<date>`:
+memory key `/api/<date>#<revision>` (a refresh bumps the revision to ask again),
+disk key `/api/<date>` alone, so a refresh does not store every page again.
+`/api/today` is loaded only while the newest date is unconfirmed, with Coil's
+disk cache disabled (`archiveImageRequest` in `SettingsScreen.kt`).
 
 ## Notifications
 
@@ -109,6 +124,11 @@ attempts. It returns `Result.failure()` at once for a failure no retry can fix:
 a 4xx `BauhausHttpException`, or a `BauhausDecodeException`. Image decode
 failures are typed as `BauhausDecodeException` too, not `IllegalStateException`.
 
+Responses decode through `decodeLeniently` (`data/LenientJson.kt`). A field of
+the wrong JSON type (a numeric `date`, a string where `license_details` belongs)
+falls back to its default instead of failing the document; only a body that is
+not JSON, or whose top level is not an object, is a `BauhausDecodeException`.
+
 Also rethrow `CancellationException` before any generic `catch (e: Exception)` in
 a coroutine — `java.util.concurrent.CancellationException` extends
 `RuntimeException`, so it is caught by default and would otherwise be reported as
@@ -124,6 +144,11 @@ code has deliberate guards worth preserving:
 - The worker skips entirely when today's wallpaper is already set, and gives up
   after 3 attempts.
 - Startup prefetch runs at most once per day.
+- `BauhausApi` runs one request per path at a time (`onePerPath`), so callers
+  that overlap get the second answer from the HTTP cache. The daily worker
+  starts the process cold, and its run and the startup prefetch both read
+  `today.json` and the day's image at once; before this, every cold daily run
+  downloaded the image twice.
 - The Quick Settings tile, the launcher shortcuts, and the first-run path do not
   fetch anything themselves. All go through
   `WallpaperScheduler.requestImmediateUpdate()`, which enqueues *unique* work
@@ -144,13 +169,32 @@ code has deliberate guards worth preserving:
   2026-07-20 through 07-30. So "a later date exists" says nothing about an
   earlier one. The pager learns which days exist from the archive index
   (`GET /api/archive?limit=1000&before=<date>`, read by `data/ArchiveIndex.kt`).
-  One page covers any jump within the two-year limit. What has been read is
-  kept, so paging back costs a request only when it passes what has already
-  been read. Never fall back to probing day by day.
+  One page covers any jump within the two-year per-jump limit. Jumps and swipes
+  together stop at `MAX_BROWSE_DEPTH_DAYS` (ten years) before the newest day,
+  the same bound the restored pager accepts after process death; change them
+  together. What has been read is kept, so paging back costs a request only
+  when it passes what has already been read. Never fall back to probing day by day.
+  The date picker offers `archiveDateRange()`: `UiState.archiveStart` to
+  `UiState.latestDate`. `archiveStart` is the `oldest` field every
+  `/api/archive` page carries (bauhaus#229), taken from whichever page the
+  `ArchiveIndex` reads first (normally the pager's launch read, so no extra
+  request). Opening the picker reads that same page only if nothing has yet.
+  `parseArchiveStart()` accepts only an exact `yyyy-MM-dd` between
+  `ARCHIVE_START_FLOOR` (2026-03-14, the service's creation) and
+  `serviceToday()`. Anything else, a failed read, or no read yet leaves the
+  fallback `ARCHIVE_START` (2026-11-09) in `data/ServiceCalendar.kt`.
+- The Quick Settings tile is redrawn every time the shade opens, so it asks the
+  service nothing. It compares `lastUpdated` with
+  `expectedNewestPublishedDay(now)`: the UTC day from `DAILY_RUN_TIME_UTC`, the
+  day before until then.
 
 ## Testing
 
 Unit tests are Robolectric + JUnit4 + MockK + Turbine, under `app/src/test/`.
+`jacocoTestReport` counts classes loaded by Robolectric's sandbox
+(`isIncludeNoLocationClasses`); without it every Robolectric-tested package read 0%.
+The date, schedule, worker, metadata and pager property tests are seeded loops
+in plain JUnit (no property-testing library); a failure message names the case.
 Instrumented Compose tests under `app/src/androidTest/` are **not run by CI**.
 
 Assertions use AssertK (`assertThat(actual).isEqualTo(expected)`,
@@ -172,7 +216,7 @@ reach the `lastUpdated` stamp that follows.
 ## Environment
 
 Requires JDK 21 (pinned in `.mise.toml`) and an Android SDK with
-`platforms;android-37.0` and `build-tools;37.0.0`. Point Gradle at it via
+`platforms;android-37.1` and `build-tools;37.0.0`. Point Gradle at it via
 `ANDROID_HOME` or `local.properties` (`sdk.dir=…`).
 
 There is no way to build this project without a network-reachable Android SDK and

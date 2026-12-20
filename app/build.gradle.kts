@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 
 plugins {
     alias(libs.plugins.android.application)
@@ -17,9 +18,18 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(keystorePropertiesFile.inputStream())
 }
 
+// F-Droid builds pass -Pbauhaus.applicationIdSuffix=.foss so the F-Droid install
+// is a separate app from the Play and nightly builds (different signing key).
+// Unset, the applicationId is unchanged.
+val applicationIdSuffixOverride = providers.gradleProperty("bauhaus.applicationIdSuffix").orElse("").get()
+
 android {
     namespace = "com.cascadiacollections.bauhaus"
-    compileSdk = libs.versions.compileSdk.get().toInt()
+    compileSdk {
+        version = release(libs.versions.compileSdk.get().toInt()) {
+            minorApiLevel = libs.versions.compileSdkMinor.get().toInt()
+        }
+    }
 
     signingConfigs {
         create("release") {
@@ -31,22 +41,28 @@ android {
                 ?: keystoreProperties["storeFile"]?.toString()?.let { rootProject.file(it) }
             val storePwd = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
                 ?: keystoreProperties["storePassword"]?.toString()
-            if (alias != null && keyPwd != null && storePath != null && storePwd != null) {
-                keyAlias = alias
-                keyPassword = keyPwd
-                storeFile = storePath
-                storePassword = storePwd
+            val keyCredentials = if (alias != null && keyPwd != null) alias to keyPwd else null
+            val storeCredentials = if (storePath != null && storePwd != null) storePath to storePwd else null
+            if (keyCredentials != null && storeCredentials != null) {
+                keyAlias = keyCredentials.first
+                keyPassword = keyCredentials.second
+                storeFile = storeCredentials.first
+                storePassword = storeCredentials.second
             }
         }
     }
 
     defaultConfig {
         applicationId = "com.cascadiacollections.bauhaus"
+        applicationIdSuffix = applicationIdSuffixOverride
+        // Launcher shortcuts need the real package name; see res/xml/shortcuts.xml.
+        resValue("string", "bauhaus_application_id", "com.cascadiacollections.bauhaus$applicationIdSuffixOverride")
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }
-            .standardOutput.asText.get().trim().toIntOrNull() ?: 1
-        versionName = "1.0.0"
+        // Literal values so F-Droid's checkupdates can read them from each tag.
+        // Bump both for every release.
+        versionCode = 225
+        versionName = "1.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -74,6 +90,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        resValues = true
     }
 
     flavorDimensions += "mode"
@@ -101,6 +118,14 @@ android {
                     "--add-opens=java.desktop/java.awt.font=ALL-UNNAMED",
                     "--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED"
                 )
+                // Robolectric loads app classes through its sandbox class loader,
+                // which gives them no code-source location. Without this, JaCoCo
+                // skips every class a Robolectric test touches, and the report
+                // shows the worker, scheduler and widget packages at 0%.
+                it.extensions.configure<JacocoTaskExtension> {
+                    isIncludeNoLocationClasses = true
+                    excludes = listOf("jdk.internal.*")
+                }
             }
         }
     }
@@ -119,18 +144,21 @@ android {
         // red build on every branch, with no change to this repository. While AGP
         // tracks an alpha that fires every few days. Dependabot already opens the
         // bump; CI does not also need to fail until it is merged.
+        //
+        // GradleVersion is the same trap for the wrapper. A patch release (9.9.2
+        // while the repo is on 9.9.1) fails lintFossDebug on every branch until
+        // the wrapper bump lands. Dependabot owns that bump.
         disable += setOf(
             "OldTargetApi",
             "NewerVersionAvailable",
             "ObsoleteSdkInt",
             "GradleDependency",
-            "AndroidGradlePluginVersion"
+            "AndroidGradlePluginVersion",
+            "GradleVersion"
         )
         // Off-by-default checks worth having.
         enable += setOf("StopShip", "WrongThreadInterprocedural", "UnusedIds", "ComposeM2Api")
         checkReleaseBuilds = true
-        // SARIF feeds GitHub code scanning (see .github/workflows/build.yml).
-        sarifReport = true
     }
 
     packaging {
@@ -146,7 +174,7 @@ android {
             excludes += "/*.txt"
             excludes += "/*.properties"
         }
-        // Use native libraries compression for smaller APK, faster load on Android 6+
+        // Store native libraries uncompressed in the APK for direct mmap loading
         jniLibs {
             useLegacyPackaging = false
         }
@@ -206,7 +234,6 @@ dependencies {
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.core)
 
     implementation(platform(libs.okhttp.bom))
     implementation(libs.okhttp)
@@ -242,6 +269,8 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
     testImplementation(libs.assertk)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))

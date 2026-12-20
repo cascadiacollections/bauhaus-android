@@ -21,7 +21,7 @@ ARG ANDROID_BUILD_TOOLS=37.0.0
 # Matches the package ID the CI workflow installs. Recent platforms are
 # published with a minor component (`android-37.0`), and the bare `android-37`
 # that used to be here is a different — possibly non-existent — package.
-ARG ANDROID_PLATFORM=android-37.0
+ARG ANDROID_PLATFORM=android-37.1
 
 ENV ANDROID_HOME=/usr/local/android-sdk
 # ANDROID_SDK_ROOT is deprecated but still what some tooling reads; set both so

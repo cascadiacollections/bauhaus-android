@@ -16,8 +16,6 @@ comments:
 complexity:
   CognitiveComplexMethod:
     active: true
-  NestedScopeFunctions:
-    active: true
   # Composables are layout trees; length and parameter count follow the UI, not complexity.
   LongMethod:
     ignoreAnnotated: ['Composable']
@@ -65,11 +63,7 @@ performance:
 potential-bugs:
   CastNullableToNonNullableType:
     active: true
-  CharArrayToStringCall:
-    active: true
   Deprecation:
-    active: true
-  DontDowncastCollectionTypes:
     active: true
   ElseCaseInsteadOfExhaustiveWhen:
     active: true
@@ -78,8 +72,6 @@ potential-bugs:
   ImplicitUnitReturnType:
     active: true
   MissingSuperCall:
-    active: true
-  MissingUseCall:
     active: true
   NullCheckOnMutableProperty:
     active: true
@@ -93,8 +85,6 @@ potential-bugs:
     active: true
 
 style:
-  AlsoCouldBeApply:
-    active: true
   CanBeNonNullable:
     active: true
   CollapsibleIfStatements:
@@ -145,11 +135,25 @@ style:
     active: true
   UnnecessaryInnerClass:
     active: true
-  UnnecessaryLet:
-    active: true
   UnusedImport:
     active: true
   UseDataClass:
+    active: true
+
+# detekt 2.0 moved Kotlin stdlib rules here from complexity, potential-bugs, and style.
+# The rule ids are unchanged; only the rule-set key moved (2.0.0-alpha.7).
+standard-library:
+  AlsoCouldBeApply:
+    active: true
+  CharArrayToStringCall:
+    active: true
+  DontDowncastCollectionTypes:
+    active: true
+  MissingUseCall:
+    active: true
+  NestedScopeFunctions:
+    active: true
+  UnnecessaryLet:
     active: true
   UseEmptyCounterpart:
     active: true
