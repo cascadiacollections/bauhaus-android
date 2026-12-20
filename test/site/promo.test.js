@@ -92,6 +92,15 @@ test("the window is Pacific time, inclusive through 2026-12-01 23:59", () => {
   );
 });
 
+test("midnight reported as hour 24 keeps the formatted calendar date", (t) => {
+  const DateTimeFormat = Intl.DateTimeFormat;
+  t.mock.method(Intl, "DateTimeFormat", function (locale, options) {
+    return new DateTimeFormat(locale, { ...options, hourCycle: "h24" });
+  });
+
+  assert.equal(atLosAngeles(PROMO.start).toISOString(), "2026-11-27T08:00:00.000Z");
+});
+
 test("hidden before the window and shown from the first instant", () => {
   const before = promo.decide({
     now: new Date(promo.zonedTimeToUtc(PROMO.start, PROMO.timeZone) - 1),

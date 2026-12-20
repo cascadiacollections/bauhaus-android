@@ -71,14 +71,8 @@ function zoneOffsetMs(utcMs, timeZone) {
   var year = Number(bag.year);
   var month = Number(bag.month);
   var day = Number(bag.day);
-  // A few engines report midnight as 24:00 on the day that just ended.
-  if (hour === 24) {
-    hour = 0;
-    var rolled = new Date(Date.UTC(year, month - 1, day + 1));
-    year = rolled.getUTCFullYear();
-    month = rolled.getUTCMonth() + 1;
-    day = rolled.getUTCDate();
-  }
+  // Intl h24 represents hour zero as 24 on the same calendar date.
+  if (hour === 24) hour = 0;
   var asUtc = Date.UTC(year, month - 1, day, hour, Number(bag.minute), Number(bag.second));
   return asUtc - utcMs;
 }
