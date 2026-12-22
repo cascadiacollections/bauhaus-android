@@ -23,6 +23,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,6 +41,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -392,4 +394,24 @@ internal fun BauhausTopBar(isSavingImage: Boolean, onShareClick: () -> Unit, onS
             }
         }
     )
+}
+
+@Preview(name = "Default", showBackground = true, widthDp = 411)
+@Composable
+private fun BauhausTopBarPreview() {
+    BauhausTheme(darkTheme = false) {
+        Surface {
+            BauhausTopBar(isSavingImage = false, onShareClick = {}, onSaveClick = {})
+        }
+    }
+}
+
+@Preview(name = "Saving", showBackground = true, widthDp = 411)
+@Composable
+private fun BauhausTopBarSavingPreview() {
+    BauhausTheme(darkTheme = false) {
+        Surface {
+            BauhausTopBar(isSavingImage = true, onShareClick = {}, onSaveClick = {})
+        }
+    }
 }
