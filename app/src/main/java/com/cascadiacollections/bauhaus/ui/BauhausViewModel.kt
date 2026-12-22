@@ -363,12 +363,13 @@ class BauhausViewModel(
                 .collectRequests { appendNextOlderDate() }
         }
         viewModelScope.launch {
+            val initialAnchor = anchorDate
             try {
                 // Keyed by the day the service says it served, not the clock's
                 // guess: the guess is the wrong cache key once the service answers.
                 val (date, metadata) = fetchLatestMetadata()
                 metadataByDate[date] = metadata
-                _uiState.update {
+                val updated = _uiState.updateAndGet {
                     if (it.visibleDate == date) {
                         it.copy(isMetadataLoading = false, metadataLoadFailed = false)
                             .showingMetadataFor(date, metadata)
@@ -376,12 +377,18 @@ class BauhausViewModel(
                         it.withPreviewRatioFrom(metadata)
                     }
                 }
+                // Rebasing onto a newer day after browsing (or after restoring a
+                // multi-page span) keeps visibleDate on initialAnchor; load its
+                // own metadata so it neither stays loading nor renders blank.
+                if (updated.visibleDate == initialAnchor && updated.visibleDate != date && updated.metadata == null) {
+                    loadMetadataForDate(initialAnchor)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
                     val unconfirmed = it.copy(latestDateStatus = it.latestDateStatus.settled())
-                    if (it.visibleDate == anchorDate) {
+                    if (it.visibleDate == initialAnchor) {
                         unconfirmed.copy(metadata = null, isMetadataLoading = false, metadataLoadFailed = true)
                     } else {
                         unconfirmed
@@ -572,6 +579,9 @@ class BauhausViewModel(
                     latestDateStatus = LatestDateStatus.CONFIRMED,
                     availableDates = listOf(latest),
                     visibleDate = latest,
+                    metadata = cached,
+                    isMetadataLoading = cached == null,
+                    metadataLoadFailed = false,
                     isFavorite = latest in state.favoriteDates
                 )
 
@@ -602,7 +612,7 @@ class BauhausViewModel(
         }
         // Only a page moved here by this rebase needs loading; one already on
         // [latest] has its own load in flight or done.
-        val movedToLatest = visibleBefore.isAfter(latest) && updated.visibleDate == latest
+        val movedToLatest = visibleBefore != latest && updated.visibleDate == latest
         if (movedToLatest && cached == null) {
             loadMetadataForDate(latest)
         }

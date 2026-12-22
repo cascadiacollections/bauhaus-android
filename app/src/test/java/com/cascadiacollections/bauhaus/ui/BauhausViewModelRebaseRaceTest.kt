@@ -5,7 +5,10 @@ import androidx.lifecycle.SavedStateHandle
 import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.isEqualTo
+import assertk.assertions.isFalse
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
+import com.cascadiacollections.bauhaus.data.BauhausHttpException
+import com.cascadiacollections.bauhaus.data.ServiceHealth
 import com.cascadiacollections.bauhaus.data.serviceToday
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
@@ -108,5 +111,79 @@ class BauhausViewModelRebaseRaceTest {
         assertThat(state.availableDates.take(3)).containsExactly(published, published.minusDays(1), target)
         assertThat(state.availableDates.distinct()).isEqualTo(state.availableDates)
         assertThat(state.visibleDate).isEqualTo(target)
+    }
+
+    @Test
+    fun `startup rebase onto a newer day after archive append loads metadata for the kept page`() {
+        val newerDay = clockDay.plusDays(1)
+        fakeApi.metadataToReturn = ArtworkMetadata(title = "Newer", publishedDateRaw = newerDay.toString())
+        fakeApi.dateMetadata[clockDay] = ArtworkMetadata(title = "Clock Day", artist = "Klee")
+
+        // The launch archive read completes before startup metadata resolves, so
+        // rebasing onto newerDay keeps visibleDate on clockDay.
+        archiveGate.complete(Unit)
+        viewModel.onArchivePageSelected(0)
+        assertThat(viewModel.uiState.value.availableDates).containsExactly(clockDay, published)
+
+        metadataGate.complete(Unit)
+
+        val state = viewModel.uiState.value
+        assertThat(state.latestDate).isEqualTo(newerDay)
+        assertThat(state.visibleDate).isEqualTo(clockDay)
+        assertThat(state.metadata?.title).isEqualTo("Clock Day")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
+    }
+
+    @Test
+    fun `startup rebase onto a newer day on restored multi-page span loads metadata for the kept page`() {
+        val newerDay = clockDay.plusDays(1)
+        val restoredApi = FakeBauhausApi().apply {
+            metadataToReturn = ArtworkMetadata(title = "Newer", publishedDateRaw = newerDay.toString())
+            dateMetadata[clockDay] = ArtworkMetadata(title = "Restored Day", artist = "Kandinsky")
+        }
+        val restoredVm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            restoredApi,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to clockDay.toString(),
+                    "oldest_browsed_date" to published.toString()
+                )
+            )
+        )
+
+        val state = restoredVm.uiState.value
+        assertThat(state.latestDate).isEqualTo(newerDay)
+        assertThat(state.visibleDate).isEqualTo(clockDay)
+        assertThat(state.metadata?.title).isEqualTo("Restored Day")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
+    }
+
+    @Test
+    fun `stale health probe rebasing an untouched pager forward loads metadata for the reported day`() {
+        val newerDay = clockDay.plusDays(1)
+        val staleApi = FakeBauhausApi().apply {
+            todayMetadataError = BauhausHttpException(404, "/api/today.json")
+            healthToReturn = ServiceHealth(status = ServiceHealth.STATUS_STALE, date = newerDay.toString())
+            dateMetadata[newerDay] = ArtworkMetadata(title = "Health Day", artist = "Albers")
+        }
+        val staleVm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            staleApi,
+            FakeWallpaperScheduler(),
+            SavedStateHandle()
+        )
+
+        val state = staleVm.uiState.value
+        assertThat(state.latestDate).isEqualTo(newerDay)
+        assertThat(state.visibleDate).isEqualTo(newerDay)
+        assertThat(state.metadata?.title).isEqualTo("Health Day")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
     }
 }
