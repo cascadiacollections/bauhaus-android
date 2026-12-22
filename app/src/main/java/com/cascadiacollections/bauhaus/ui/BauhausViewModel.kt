@@ -417,9 +417,8 @@ class BauhausViewModel(
      * re-read a URL whose contents may have changed. Only a refresh of the page
      * the user is looking at should do it.
      *
-     * Loading and failure flags stay with the caller: startup and pull-to-refresh
-     * own a screen-wide spinner and clear it unconditionally, while a pager load
-     * owns only its own page and must not clear a spinner that now belongs to a
+     * Loading and failure flags stay with the caller: each load owns only its
+     * own page and must not clear or fail a spinner that now belongs to a
      * different one.
      */
     private fun UiState.showingMetadataFor(
@@ -1164,6 +1163,7 @@ class BauhausViewModel(
 
     /** Serves one refresh request; see [refresh] for the guards that gate it. */
     private suspend fun handleRefresh() {
+        val requestedDate = _uiState.value.visibleDate
         _uiState.update {
             it.copy(
                 isRefreshing = true,
@@ -1172,44 +1172,68 @@ class BauhausViewModel(
             )
         }
         try {
-            val visibleDate = _uiState.value.visibleDate
             // Refreshing the newest page always asks /api/today.json, confirmed or
             // not: finding out that a newer day was published is the point. Its
             // answer is cached under the day it names, which is not necessarily
             // the page that asked.
-            val (date, metadata) = if (visibleDate == anchorDate) {
+            val (date, metadata) = if (requestedDate == anchorDate) {
                 fetchLatestMetadata()
             } else {
-                fetchMetadata(visibleDate)
+                fetchMetadata(requestedDate)
             }
             lastRefreshAt = SystemClock.elapsedRealtime()
             metadataByDate[date] = metadata
-            _uiState.update {
-                it.copy(
-                    isRefreshing = false,
-                    isMetadataLoading = false,
-                    metadataLoadFailed = false
-                ).showingMetadataFor(date, metadata, bumpImageRevision = true)
-            }
+            completeRefresh(requestedDate, date, metadata)
             // The service answered, so an archive read that failed with this
             // load (offline, typically) can be made now.
             requestOlderPageIfAtEnd()
+        } catch (e: CancellationException) {
+            abortRefresh(requestedDate, markFailed = false)
+            throw e
         } catch (e: Exception) {
-            _uiState.update {
-                it.copy(
-                    isRefreshing = false,
-                    isMetadataLoading = false,
-                    metadataLoadFailed = true
-                )
-            }
+            abortRefresh(requestedDate, markFailed = true)
             reportMetadataFailure(e)
+        }
+    }
+
+    private fun completeRefresh(requestedDate: LocalDate, resolvedDate: LocalDate, metadata: ArtworkMetadata) {
+        val updated = _uiState.updateAndGet { state ->
+            val finished = state.copy(isRefreshing = false)
+            if (state.visibleDate == resolvedDate) {
+                finished.copy(isMetadataLoading = false, metadataLoadFailed = false)
+                    .showingMetadataFor(resolvedDate, metadata, bumpImageRevision = true)
+            } else {
+                finished.withPreviewRatioFrom(metadata)
+            }
+        }
+        // Refreshing the newest page can discover a newer day while keeping
+        // the user on the page they were viewing (after browsing). If that
+        // page still has no metadata, fetch its own now that it is no longer
+        // the newest page so it neither stays loading nor renders blank.
+        if (updated.visibleDate == requestedDate && updated.visibleDate != resolvedDate && updated.metadata == null) {
+            loadMetadataForDate(requestedDate)
+        }
+    }
+
+    private fun abortRefresh(requestedDate: LocalDate, markFailed: Boolean) {
+        _uiState.update { state ->
+            val finished = state.copy(isRefreshing = false)
+            if (state.visibleDate == requestedDate) {
+                finished.copy(isMetadataLoading = false, metadataLoadFailed = markFailed)
+            } else {
+                finished
+            }
         }
     }
 
     private fun loadMetadataForDate(date: LocalDate) {
         metadataByDate[date]?.let { cached ->
             _uiState.update {
-                if (it.visibleDate == date) it.copy(metadata = cached) else it
+                if (it.visibleDate == date) {
+                    it.copy(metadata = cached, isMetadataLoading = false, metadataLoadFailed = false)
+                } else {
+                    it
+                }
             }
             return
         }
