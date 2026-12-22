@@ -6,6 +6,7 @@ import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
+import assertk.assertions.isTrue
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
 import com.cascadiacollections.bauhaus.data.BauhausHttpException
 import com.cascadiacollections.bauhaus.data.ServiceHealth
@@ -183,6 +184,52 @@ class BauhausViewModelRebaseRaceTest {
         assertThat(state.latestDate).isEqualTo(newerDay)
         assertThat(state.visibleDate).isEqualTo(newerDay)
         assertThat(state.metadata?.title).isEqualTo("Health Day")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
+    }
+
+    @Test
+    fun `returning to an unconfirmed anchor page that rebases forward loads metadata for the kept page`() {
+        val newerDay = clockDay.plusDays(1)
+        val offlineApi = FakeBauhausApi().apply {
+            throwIOException = true
+            dateMetadata[clockDay] = ArtworkMetadata(title = "Clock Day", artist = "Klee")
+            dateMetadata[published] = ArtworkMetadata(title = "Yesterday", artist = "Albers")
+        }
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            offlineApi,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to clockDay.toString(),
+                    "oldest_browsed_date" to published.toString()
+                )
+            )
+        )
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(clockDay)
+        assertThat(vm.uiState.value.metadataLoadFailed).isTrue()
+
+        // Network returns and the service has moved to newerDay; swiping away
+        // and back to clockDay calls loadMetadataForDate(clockDay) while
+        // latestDateStatus is still UNCONFIRMED, rebasing forward while keeping
+        // visibleDate on clockDay.
+        offlineApi.throwIOException = false
+        offlineApi.metadataToReturn = ArtworkMetadata(
+            title = "Newer",
+            artist = "Kandinsky",
+            publishedDateRaw = newerDay.toString()
+        )
+        vm.onArchivePageSelected(1)
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(published)
+
+        vm.onArchivePageSelected(0)
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(newerDay)
+        assertThat(state.visibleDate).isEqualTo(clockDay)
+        assertThat(state.metadata?.title).isEqualTo("Clock Day")
         assertThat(state.isMetadataLoading).isFalse()
         assertThat(state.metadataLoadFailed).isFalse()
     }

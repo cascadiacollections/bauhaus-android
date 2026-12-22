@@ -1259,18 +1259,7 @@ class BauhausViewModel(
             try {
                 val (resolved, metadata) = fetchMetadata(date)
                 metadataByDate[resolved] = metadata
-                _uiState.update { state ->
-                    val shown = state.showingMetadataFor(resolved, metadata)
-                    when (state.visibleDate) {
-                        resolved -> shown.copy(isMetadataLoading = false, metadataLoadFailed = false)
-
-                        // /api/today.json answered for another day, and the page
-                        // that asked is still on screen: it has nothing to show.
-                        date -> shown.copy(metadata = null, isMetadataLoading = false, metadataLoadFailed = true)
-
-                        else -> shown
-                    }
-                }
+                completeMetadataLoad(date, resolved, metadata)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1284,6 +1273,31 @@ class BauhausViewModel(
                     }
                 }
             }
+        }
+    }
+
+    private fun completeMetadataLoad(requestedDate: LocalDate, resolvedDate: LocalDate, metadata: ArtworkMetadata) {
+        val canLoadOwnArchiveDay = resolvedDate != requestedDate && !requestedDate.isAfter(anchorDate)
+        val updated = _uiState.updateAndGet { state ->
+            val shown = state.showingMetadataFor(resolvedDate, metadata)
+            when (state.visibleDate) {
+                resolvedDate -> shown.copy(isMetadataLoading = false, metadataLoadFailed = false)
+
+                // /api/today.json answered for another day while this page stayed
+                // on screen. When it rebased forward, this page is now a confirmed
+                // archive day whose own metadata can be fetched; otherwise it has
+                // nothing to show.
+                requestedDate -> when {
+                    shown.metadata != null -> shown.copy(isMetadataLoading = false, metadataLoadFailed = false)
+                    canLoadOwnArchiveDay -> shown.copy(isMetadataLoading = true, metadataLoadFailed = false)
+                    else -> shown.copy(metadata = null, isMetadataLoading = false, metadataLoadFailed = true)
+                }
+
+                else -> shown
+            }
+        }
+        if (canLoadOwnArchiveDay && updated.visibleDate == requestedDate && updated.metadata == null) {
+            loadMetadataForDate(requestedDate)
         }
     }
 
