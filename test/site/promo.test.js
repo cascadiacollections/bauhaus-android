@@ -215,6 +215,13 @@ test("dismissal is a localStorage flag and storage failures stay quiet", () => {
   assert.doesNotThrow(() => promo.writeDismissed(null));
 });
 
+test("mount hides the promo even in preview when the timestamp is NaN", () => {
+  const doc = fakeDocument();
+  promo.mount(doc, { location: { search: "?promo=bf2026" } }, NaN);
+  assert.equal(doc.banner.hidden, true);
+  assert.equal(doc.section.hidden, true);
+});
+
 test("mount outside the window hides the banner and the section", () => {
   const doc = fakeDocument();
   doc.banner.hidden = false;
