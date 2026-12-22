@@ -138,7 +138,7 @@ function applyVisibility(doc, decision) {
 
 function mount(doc, view, now) {
   var decision = decide({
-    now: now || new Date(),
+    now: now == null ? new Date() : now,
     search: (view.location && view.location.search) || "",
     dismissed: readDismissed(storageOf(view)),
   });
