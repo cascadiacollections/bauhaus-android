@@ -35,6 +35,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -60,6 +61,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -73,15 +75,19 @@ import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import com.cascadiacollections.bauhaus.R
 import com.cascadiacollections.bauhaus.data.ARCHIVE_START_FLOOR
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
+import com.cascadiacollections.bauhaus.data.ArtworkVariant
 import com.cascadiacollections.bauhaus.data.WallpaperTarget
+import com.cascadiacollections.bauhaus.ui.theme.BauhausTheme
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -463,7 +469,6 @@ private fun ArtworkPreviewCard(
         }
         val latestDate = uiState.latestDate
         val aspectRatio = uiState.previewAspectRatio
-        val context = LocalContext.current
         val artworkPreviewSize = remember(artworkCardSize) { previewImageSizePx(artworkCardSize) }
 
         ArtworkPagerEffects(
@@ -498,9 +503,7 @@ private fun ArtworkPreviewCard(
                 stringResource(R.string.artwork_for_date, rememberDisplayDate(date))
             }
             // A null model renders nothing until the newest date resolves.
-            val imageRequest = remember(context, artworkPreviewSize, request) {
-                request?.let { coilRequest(context, it, artworkPreviewSize) }
-            }
+            val imageRequest = rememberArtworkImageRequest(request, artworkPreviewSize)
             // Fit, not Crop: the frame is already the artwork's own ratio,
             // and days whose dimensions differ should letterbox rather than
             // lose their edges — this is the preview someone decides from.
@@ -547,6 +550,21 @@ private fun ArtworkPreviewCard(
     }
 }
 
+/**
+ * Coil model for one pager page, or `null` when the page should stay empty.
+ *
+ * Inspection / `@Preview` hosts skip the request: the service is paid per
+ * request, and a preview must stay deterministic offline.
+ */
+@Composable
+private fun rememberArtworkImageRequest(request: ArchiveImageRequest?, size: IntSize): ImageRequest? {
+    val context = LocalContext.current
+    val inspecting = LocalInspectionMode.current
+    return remember(context, size, request, inspecting) {
+        if (inspecting) null else request?.let { coilRequest(context, it, size) }
+    }
+}
+
 @Composable
 private fun ArtworkPagerEffects(
     pagerState: PagerState,
@@ -556,6 +574,7 @@ private fun ArtworkPagerEffects(
     onArchivePageSelect: (Int) -> Unit
 ) {
     val context = LocalContext.current
+    val inspecting = LocalInspectionMode.current
     val imageLoader = remember(context) { SingletonImageLoader.get(context) }
     // Bounded, because the archive pages backwards without limit and an
     // unbounded set would accumulate a key per day the user ever visits.
@@ -575,6 +594,7 @@ private fun ArtworkPagerEffects(
     val currentState by rememberUpdatedState(uiState)
     val currentOnArchivePageSelect by rememberUpdatedState(onArchivePageSelect)
     LaunchedEffect(pagerState) {
+        if (inspecting) return@LaunchedEffect
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { pageIndex ->
@@ -996,3 +1016,231 @@ private fun utcMillisToLocalDate(millis: Long): LocalDate = Instant
     .ofEpochMilli(millis)
     .atZone(ZoneOffset.UTC)
     .toLocalDate()
+
+// -- Compose previews --
+//
+// Fixed dates and metadata so a render is the same every time. Image loading is
+// skipped in inspection mode (see ArtworkPreviewCard), so these never hit the
+// service.
+
+private val PreviewNewestDate: LocalDate = LocalDate.of(2026, 10, 11)
+private val PreviewArchiveDate: LocalDate = LocalDate.of(2026, 10, 10)
+private const val PREVIEW_ASPECT_RATIO = 3912f / 3034f
+
+private val PreviewMetadata = ArtworkMetadata(
+    title = "東海道五十三次　興津",
+    artist = "Utagawa Hiroshige",
+    source = "met",
+    sourceUrl = "https://www.metmuseum.org/art/collection/search/55665",
+    license = "CC0-1.0",
+    licenseUrl = "https://creativecommons.org/publicdomain/zero/1.0/",
+    date = "early 20th century",
+    styleTitle = "Sudden Shower over Shin-Ōhashi Bridge and Atake",
+    styleArtist = "Utagawa Hiroshige",
+    publishedDateRaw = "2026-10-11",
+    variants = listOf(
+        ArtworkVariant(
+            type = "stylized",
+            format = "image/jpeg",
+            width = 3912,
+            height = 3034,
+            url = "/api/2026-10-11"
+        )
+    )
+)
+
+private fun previewUiState(
+    visibleDate: LocalDate = PreviewNewestDate,
+    metadata: ArtworkMetadata? = PreviewMetadata,
+    isMetadataLoading: Boolean = false,
+    metadataLoadFailed: Boolean = false,
+    lastUpdated: String? = "2026-10-11",
+    isFavorite: Boolean = false,
+    showFavoritesOnly: Boolean = false,
+    favoriteDates: Set<LocalDate> = emptySet(),
+    isSettingWallpaper: Boolean = false,
+    isSavingImage: Boolean = false,
+    isRefreshing: Boolean = false,
+    schedulingEnabled: Boolean = true,
+    wallpaperTarget: WallpaperTarget = WallpaperTarget.BOTH
+): UiState = UiState(
+    wallpaperTarget = wallpaperTarget,
+    schedulingEnabled = schedulingEnabled,
+    lastUpdated = lastUpdated,
+    latestDate = PreviewNewestDate,
+    latestDateStatus = LatestDateStatus.CONFIRMED,
+    previewAspectRatio = PREVIEW_ASPECT_RATIO,
+    visibleDate = visibleDate,
+    availableDates = listOf(PreviewNewestDate, PreviewArchiveDate),
+    archiveStart = ARCHIVE_START_FLOOR,
+    metadata = metadata,
+    isMetadataLoading = isMetadataLoading,
+    metadataLoadFailed = metadataLoadFailed,
+    isSettingWallpaper = isSettingWallpaper,
+    isRefreshing = isRefreshing,
+    isSavingImage = isSavingImage,
+    isFavorite = isFavorite,
+    showFavoritesOnly = showFavoritesOnly,
+    favoriteDates = favoriteDates
+)
+
+@Composable
+private fun SettingsScreenPreviewHost(uiState: UiState, showDatePicker: Boolean = false) {
+    BauhausTheme(darkTheme = false) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background
+        ) {
+            SettingsScreen(
+                uiState = uiState,
+                onWallpaperTargetChange = {},
+                onSchedulingToggle = {},
+                onSetWallpaperNow = {},
+                onSaveImage = {},
+                onArchivePageSelected = {},
+                onRefresh = {},
+                showDatePicker = showDatePicker
+            )
+        }
+    }
+}
+
+@Preview(name = "Loaded", showBackground = true, widthDp = 411, heightDp = 914)
+@Composable
+private fun SettingsScreenLoadedPreview() {
+    SettingsScreenPreviewHost(uiState = previewUiState())
+}
+
+@Preview(name = "Loading metadata", showBackground = true, widthDp = 411, heightDp = 914)
+@Composable
+private fun SettingsScreenLoadingPreview() {
+    SettingsScreenPreviewHost(
+        uiState = previewUiState(
+            metadata = null,
+            isMetadataLoading = true,
+            lastUpdated = null
+        )
+    )
+}
+
+@Preview(name = "Metadata unavailable", showBackground = true, widthDp = 411, heightDp = 914)
+@Composable
+private fun SettingsScreenMetadataErrorPreview() {
+    SettingsScreenPreviewHost(
+        uiState = previewUiState(
+            metadata = null,
+            isMetadataLoading = false,
+            metadataLoadFailed = true
+        )
+    )
+}
+
+@Preview(name = "Archive day", showBackground = true, widthDp = 411, heightDp = 914)
+@Composable
+private fun SettingsScreenArchiveDayPreview() {
+    SettingsScreenPreviewHost(
+        uiState = previewUiState(visibleDate = PreviewArchiveDate)
+    )
+}
+
+@Preview(name = "Favorites", showBackground = true, widthDp = 411, heightDp = 914)
+@Composable
+private fun SettingsScreenFavoritesPreview() {
+    SettingsScreenPreviewHost(
+        uiState = previewUiState(
+            isFavorite = true,
+            showFavoritesOnly = true,
+            favoriteDates = setOf(PreviewNewestDate, PreviewArchiveDate)
+        )
+    )
+}
+
+@Preview(name = "Busy actions", showBackground = true, widthDp = 411, heightDp = 914)
+@Composable
+private fun SettingsScreenBusyActionsPreview() {
+    SettingsScreenPreviewHost(
+        uiState = previewUiState(
+            isSettingWallpaper = true,
+            isSavingImage = true,
+            isRefreshing = true
+        )
+    )
+}
+
+@Preview(name = "Date picker", showBackground = true, widthDp = 411, heightDp = 914)
+@Composable
+private fun SettingsScreenDatePickerPreview() {
+    SettingsScreenPreviewHost(
+        uiState = previewUiState(),
+        showDatePicker = true
+    )
+}
+
+@Preview(name = "Newest day", showBackground = true, widthDp = 411)
+@Composable
+private fun ArtworkPreviewCardPreview() {
+    BauhausTheme(darkTheme = false) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            ArtworkPreviewCard(
+                uiState = previewUiState(),
+                previewMaxWidth = Dp.Infinity,
+                onArchivePageSelect = {},
+                onSaveImage = {},
+                onRefresh = {},
+                onJumpToNewest = {},
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+    }
+}
+
+@Preview(name = "Archive day", showBackground = true, widthDp = 411)
+@Composable
+private fun ArtworkPreviewCardArchiveDayPreview() {
+    BauhausTheme(darkTheme = false) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            ArtworkPreviewCard(
+                uiState = previewUiState(visibleDate = PreviewArchiveDate),
+                previewMaxWidth = Dp.Infinity,
+                onArchivePageSelect = {},
+                onSaveImage = {},
+                onRefresh = {},
+                onJumpToNewest = {},
+                modifier = Modifier.padding(16.dp)
+            )
+        }
+    }
+}
+
+@Preview(name = "Loaded", showBackground = true, widthDp = 411)
+@Composable
+private fun ArtworkMetadataCardPreview() {
+    BauhausTheme(darkTheme = false) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            ArtworkMetadataCard(
+                metadata = PreviewMetadata,
+                onOpenUrl = {}
+            )
+        }
+    }
+}
+
+@Preview(name = "Loading", showBackground = true, widthDp = 411)
+@Composable
+private fun MetadataStatusCardLoadingPreview() {
+    BauhausTheme(darkTheme = false) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            MetadataStatusCard(isLoading = true, onRefresh = {})
+        }
+    }
+}
+
+@Preview(name = "Unavailable", showBackground = true, widthDp = 411)
+@Composable
+private fun MetadataStatusCardErrorPreview() {
+    BauhausTheme(darkTheme = false) {
+        Surface(color = MaterialTheme.colorScheme.background) {
+            MetadataStatusCard(isLoading = false, onRefresh = {})
+        }
+    }
+}

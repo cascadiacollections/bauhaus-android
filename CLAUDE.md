@@ -213,6 +213,30 @@ rely on. The worker and the ViewModel take a `WallpaperSetter`
 (`data/WallpaperSetter.kt`), so tests can pass a recording fake and still
 reach the `lastUpdated` stamp that follows.
 
+## Visual checks (Compose Previews)
+
+Headless `@Preview` renders use the Android CLI. They are a local visual check,
+not a CI gate. Install the CLI with:
+
+```bash
+# Linux
+curl -fsSL https://dl.google.com/android/cli/latest/linux_x86_64/install.sh | bash
+# macOS
+brew tap android/tap && brew install android-cli
+```
+
+`:app` is flavored `foss`/`full`, so the variant must be named:
+`:app@fossDebug` or `:app@fullDebug`. List previews, then render one by its
+fully qualified name:
+
+```bash
+android preview list :app@fossDebug --format=json
+android preview render :app@fossDebug --fqn=<fqn> --output=build/previews --component-tree
+```
+
+Pass `--daemon` on `android preview render` for fast iterative renders. Keep
+rendered PNGs and JSON under `build/previews` and never commit them.
+
 ## Environment
 
 Requires JDK 21 (pinned in `.mise.toml`) and an Android SDK with
