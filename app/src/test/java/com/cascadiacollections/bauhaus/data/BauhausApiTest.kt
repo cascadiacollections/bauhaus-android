@@ -15,11 +15,18 @@ import java.time.LocalDate
 import kotlinx.coroutines.test.runTest
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
+import okhttp3.MediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.BufferedSource
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.junit.Test
 
 class BauhausApiTest {
@@ -114,6 +121,18 @@ class BauhausApiTest {
         val api = BauhausApi(clientResponding(200, """{"title":"Composition"""))
 
         assertFailure { api.fetchTodayMetadata() }.isInstanceOf<BauhausDecodeException>()
+    }
+
+    @Test
+    fun `fetchTodayMetadata wraps mid-body io failures as network exception`() = runTest {
+        // A connection drop or timeout while reading a 200 JSON body is a
+        // retryable connectivity failure, not a permanent decode fault.
+        val api = BauhausApi(clientWithFailingBody(IOException("connection reset")))
+
+        assertFailure { api.fetchTodayMetadata() }
+            .isInstanceOf<BauhausNetworkException>()
+            .prop(Throwable::isConnectivityFailure)
+            .isTrue()
     }
 
     @Test
@@ -244,6 +263,16 @@ class BauhausApiTest {
     }
 
     @Test
+    fun `fetchArchivePage wraps mid-body io failures as network exception`() = runTest {
+        val api = BauhausApi(clientWithFailingBody(IOException("timeout reading body")))
+
+        assertFailure { api.fetchArchivePage(LocalDate.of(2026, 7, 31)) }
+            .isInstanceOf<BauhausNetworkException>()
+            .prop(Throwable::isConnectivityFailure)
+            .isTrue()
+    }
+
+    @Test
     fun `fetchHealth parses the 503 stale body instead of treating it as an error`() = runTest {
         val api = BauhausApi(
             clientResponding(503, """{"status":"stale","date":"2026-07-28","stale_days":3}""")
@@ -273,6 +302,28 @@ class BauhausApiTest {
     private fun clientResponding(code: Int, body: String): OkHttpClient = OkHttpClient.Builder()
         .addInterceptor(mockResponseInterceptor(code, body))
         .build()
+
+    private fun clientWithFailingBody(error: IOException): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor { chain ->
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(failingBody(error))
+                .build()
+        }
+        .build()
+
+    private fun failingBody(error: IOException): ResponseBody = object : ResponseBody() {
+        override fun contentType(): MediaType? = null
+        override fun contentLength(): Long = -1L
+        override fun source(): BufferedSource = object : Source {
+            override fun read(sink: Buffer, byteCount: Long): Long = throw error
+            override fun timeout(): Timeout = Timeout.NONE
+            override fun close() = Unit
+        }.buffer()
+    }
 
     private fun mockResponseInterceptor(code: Int, body: String): Interceptor = Interceptor { chain ->
         respond(chain.request(), code, body)
