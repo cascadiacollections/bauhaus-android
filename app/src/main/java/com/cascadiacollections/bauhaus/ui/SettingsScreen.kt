@@ -475,7 +475,7 @@ private fun ArtworkPreviewCard(
             pagerState = pagerState,
             visiblePage = visiblePage,
             uiState = uiState,
-            artworkPreviewSize = artworkPreviewSize,
+            artworkCardSize = artworkCardSize,
             onArchivePageSelect = onArchivePageSelect
         )
 
@@ -570,7 +570,7 @@ private fun ArtworkPagerEffects(
     pagerState: PagerState,
     visiblePage: Int,
     uiState: UiState,
-    artworkPreviewSize: IntSize,
+    artworkCardSize: IntSize,
     onArchivePageSelect: (Int) -> Unit
 ) {
     val context = LocalContext.current
@@ -593,12 +593,17 @@ private fun ArtworkPagerEffects(
     // current values without making them restart keys.
     val currentState by rememberUpdatedState(uiState)
     val currentOnArchivePageSelect by rememberUpdatedState(onArchivePageSelect)
+    val currentArtworkCardSize by rememberUpdatedState(artworkCardSize)
+    val currentPrefetchedNeighborKeys by rememberUpdatedState(prefetchedNeighborKeys)
     LaunchedEffect(pagerState) {
         if (inspecting) return@LaunchedEffect
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { pageIndex ->
                 currentOnArchivePageSelect(pageIndex)
+                val cardSize = currentArtworkCardSize
+                if (cardSize.width <= 0 || cardSize.height <= 0) return@collect
+                val prefetchSize = previewImageSizePx(cardSize)
                 neighborPrefetchRequests(
                     dates = currentState.availableDates,
                     settledPage = pageIndex,
@@ -606,8 +611,8 @@ private fun ArtworkPagerEffects(
                     latestDateStatus = currentState.latestDateStatus,
                     imageRevision = currentState.imageRevision
                 ).forEach { request ->
-                    if (prefetchedNeighborKeys.put(request.cacheKey, Unit) == null) {
-                        imageLoader.enqueue(coilRequest(context, request, artworkPreviewSize))
+                    if (currentPrefetchedNeighborKeys.put(request.cacheKey, Unit) == null) {
+                        imageLoader.enqueue(coilRequest(context, request, prefetchSize))
                     }
                 }
             }

@@ -216,9 +216,9 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
             try {
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) throw BauhausHttpException(response.code, path)
-                    val body = response.body
+                    val body = response.body.string()
                     try {
-                        json.decodeLeniently(ArtworkMetadata.serializer(), body.string())
+                        json.decodeLeniently(ArtworkMetadata.serializer(), body)
                     } catch (e: Exception) {
                         throw BauhausDecodeException(path, e)
                     }
@@ -255,8 +255,9 @@ open class BauhausApi(private val client: OkHttpClient) : BauhausApiClient {
             try {
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) throw BauhausHttpException(response.code, path)
+                    val body = response.body.string()
                     try {
-                        json.decodeLeniently(ArchiveIndexPage.serializer(), response.body.string())
+                        json.decodeLeniently(ArchiveIndexPage.serializer(), body)
                     } catch (e: Exception) {
                         throw BauhausDecodeException(path, e)
                     }
