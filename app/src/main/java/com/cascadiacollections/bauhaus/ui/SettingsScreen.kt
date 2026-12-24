@@ -617,9 +617,40 @@ private fun ArtworkPagerEffects(
                 }
             }
     }
+    ReloadArchiveOnFavoritesExit(
+        pagerState = pagerState,
+        visiblePage = visiblePage,
+        lastPageIndex = uiState.availableDates.lastIndex,
+        showFavoritesOnly = uiState.showFavoritesOnly,
+        onArchivePageSelect = onArchivePageSelect
+    )
     LaunchedEffect(visiblePage, uiState.availableDates.size) {
         if (pagerState.currentPage != visiblePage && visiblePage < pagerState.pageCount) {
             pagerState.scrollToPage(visiblePage)
+        }
+    }
+}
+
+@Composable
+private fun ReloadArchiveOnFavoritesExit(
+    pagerState: PagerState,
+    visiblePage: Int,
+    lastPageIndex: Int,
+    showFavoritesOnly: Boolean,
+    onArchivePageSelect: (Int) -> Unit
+) {
+    val inspecting = LocalInspectionMode.current
+    val currentOnArchivePageSelect by rememberUpdatedState(onArchivePageSelect)
+    var wasFavoritesOnly by remember { mutableStateOf(showFavoritesOnly) }
+    LaunchedEffect(showFavoritesOnly) {
+        val leftFavorites = wasFavoritesOnly && !showFavoritesOnly
+        wasFavoritesOnly = showFavoritesOnly
+        // Leaving favorites mode without changing the settled page index never
+        // re-emits settledPage. When that index is now the last loaded archive
+        // page, ask for the next older day so the pager is not stranded.
+        if (inspecting || !leftFavorites) return@LaunchedEffect
+        if (pagerState.settledPage == visiblePage && visiblePage == lastPageIndex) {
+            currentOnArchivePageSelect(visiblePage)
         }
     }
 }
