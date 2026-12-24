@@ -570,10 +570,8 @@ class BauhausViewModel(
                 untouched && state.availableDates == listOf(previous) -> state.copy(
                     latestDate = latest,
                     latestDateStatus = LatestDateStatus.CONFIRMED,
-                    availableDates = listOf(latest),
-                    visibleDate = latest,
-                    isFavorite = latest in state.favoriteDates
-                )
+                    availableDates = listOf(latest)
+                ).movingVisibleTo(latest, cached)
 
                 // Moved either way after browsing. Forward, the new day is a
                 // new page and the visible day stays put; back, a visible page
@@ -585,13 +583,7 @@ class BauhausViewModel(
                         availableDates = allBrowsableDates
                     )
                     if (state.visibleDate.isAfter(latest)) {
-                        confirmed.copy(
-                            visibleDate = latest,
-                            metadata = cached,
-                            isMetadataLoading = cached == null,
-                            metadataLoadFailed = false,
-                            isFavorite = latest in state.favoriteDates
-                        )
+                        confirmed.movingVisibleTo(latest, cached)
                     } else {
                         confirmed
                     }
@@ -602,11 +594,22 @@ class BauhausViewModel(
         }
         // Only a page moved here by this rebase needs loading; one already on
         // [latest] has its own load in flight or done.
-        val movedToLatest = visibleBefore.isAfter(latest) && updated.visibleDate == latest
+        val movedToLatest = visibleBefore != latest && updated.visibleDate == latest
         if (movedToLatest && cached == null) {
             loadMetadataForDate(latest)
         }
         requestOlderPageIfAtEnd()
+    }
+
+    private fun UiState.movingVisibleTo(date: LocalDate, cached: ArtworkMetadata?): UiState {
+        val next = copy(
+            visibleDate = date,
+            metadata = cached,
+            isMetadataLoading = cached == null,
+            metadataLoadFailed = false,
+            isFavorite = date in favoriteDates
+        )
+        return if (cached != null) next.withPreviewRatioFrom(cached) else next
     }
 
     /**
@@ -927,6 +930,7 @@ class BauhausViewModel(
      * date is still the clock's guess, `/api/today.json` is asked which day it is.
      */
     fun setWallpaperNow() {
+        if (_uiState.value.isSettingWallpaper) return
         viewModelScope.launch {
             _uiState.update { it.copy(isSettingWallpaper = true) }
             try {
@@ -936,7 +940,7 @@ class BauhausViewModel(
                 val artDate: LocalDate? = if (isLatest &&
                     _uiState.value.latestDateStatus != LatestDateStatus.CONFIRMED
                 ) {
-                    fetchLatestMetadata().second.publishedDate
+                    resolveLatestForWallpaper()
                 } else {
                     visibleDate
                 }
@@ -976,6 +980,20 @@ class BauhausViewModel(
                 emitError(e, R.string.error_set_wallpaper)
             }
         }
+    }
+
+    private suspend fun resolveLatestForWallpaper(): LocalDate? {
+        val (resolvedDate, metadata) = fetchLatestMetadata()
+        metadataByDate[resolvedDate] = metadata
+        _uiState.update { state ->
+            if (state.visibleDate == resolvedDate) {
+                state.copy(isMetadataLoading = false, metadataLoadFailed = false)
+                    .showingMetadataFor(resolvedDate, metadata)
+            } else {
+                state.withPreviewRatioFrom(metadata)
+            }
+        }
+        return metadata.publishedDate
     }
 
     fun shareCurrentArtwork() {

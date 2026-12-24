@@ -115,8 +115,12 @@ internal class FakeBauhausApi : BauhausApiClient {
     /** Dates passed to [fetchImageForDate], in call order. */
     val imageDates: MutableList<LocalDate> = mutableListOf()
 
+    /** When set, [fetchTodayImage] and [fetchImageForDate] park until it completes. */
+    var imageGate: CompletableDeferred<Unit>? = null
+
     override suspend fun fetchTodayImage(maxWidth: Int, maxHeight: Int): Bitmap {
         todayImageCalls++
+        imageGate?.await()
         if (throwIOException) throw java.io.IOException("Unable to resolve host")
         if (shouldThrow) throw RuntimeException("Unexpected error")
         return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
@@ -124,6 +128,7 @@ internal class FakeBauhausApi : BauhausApiClient {
 
     override suspend fun fetchImageForDate(date: LocalDate, maxWidth: Int, maxHeight: Int): Bitmap {
         imageDates += date
+        imageGate?.await()
         if (throwIOException) throw java.io.IOException("Unable to resolve host")
         if (shouldThrow) throw RuntimeException("Unexpected error")
         if (missingDates.contains(date)) throw BauhausHttpException(404, "/api/$date")
