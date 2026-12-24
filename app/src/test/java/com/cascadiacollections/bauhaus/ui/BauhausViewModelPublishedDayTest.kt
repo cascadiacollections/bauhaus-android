@@ -6,12 +6,17 @@ import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.hasSize
 import assertk.assertions.isEqualTo
+import assertk.assertions.isFalse
 import assertk.assertions.isNull
+import assertk.assertions.isTrue
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
 import com.cascadiacollections.bauhaus.data.BauhausApi
+import com.cascadiacollections.bauhaus.data.BauhausHttpException
+import com.cascadiacollections.bauhaus.data.ServiceHealth
 import com.cascadiacollections.bauhaus.data.serviceToday
 import java.time.Duration
 import java.time.LocalDate
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -162,6 +167,87 @@ class BauhausViewModelPublishedDayTest {
 
         assertThat(api.imageDates).containsExactly(published)
         assertThat(vm.uiState.value.lastUpdated).isEqualTo(published.toString())
+    }
+
+    @Test
+    fun `Set Now after a failed startup publishes the fetched metadata and clears failure state`() = runTest {
+        val today = serviceToday()
+        val api = FakeBauhausApi().apply { throwIOException = true }
+        val setter = RecordingWallpaperSetter()
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(),
+            setter
+        )
+        assertThat(vm.uiState.value.metadata).isNull()
+        assertThat(vm.uiState.value.metadataLoadFailed).isTrue()
+
+        api.throwIOException = false
+        api.metadataToReturn = ArtworkMetadata(
+            title = "Recovered Today",
+            artist = "Klee",
+            publishedDateRaw = today.toString()
+        )
+
+        vm.setWallpaperNow()
+        awaitSetNow(vm)
+
+        val state = vm.uiState.value
+        assertThat(state.latestDateStatus).isEqualTo(LatestDateStatus.CONFIRMED)
+        assertThat(state.metadata?.title).isEqualTo("Recovered Today")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
+    }
+
+    @Test
+    fun `Set Now ignores duplicate calls while an update is already in flight`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        fakeApi.imageGate = gate
+        val setter = RecordingWallpaperSetter()
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            fakeApi,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(),
+            setter
+        )
+
+        vm.setWallpaperNow()
+        assertThat(vm.uiState.value.isSettingWallpaper).isTrue()
+
+        vm.setWallpaperNow()
+        assertThat(fakeApi.todayImageCalls).isEqualTo(1)
+
+        gate.complete(Unit)
+        awaitSetNow(vm)
+        assertThat(setter.calls).isEqualTo(1)
+    }
+
+    @Test
+    fun `a stale service forward rebase on an untouched screen loads the reported day's metadata`() {
+        val reportedDay = serviceToday().plusDays(1)
+        val api = FakeBauhausApi().apply {
+            todayMetadataError = BauhausHttpException(404, "/api/today.json")
+            healthToReturn = ServiceHealth(
+                status = ServiceHealth.STATUS_STALE,
+                date = reportedDay.toString(),
+                staleDays = 1
+            )
+            dateMetadata[reportedDay] = ArtworkMetadata(title = "Reported Day", artist = "Archive")
+        }
+
+        val vm = viewModelWith(SavedStateHandle(), api)
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(reportedDay)
+        assertThat(state.visibleDate).isEqualTo(reportedDay)
+        assertThat(state.metadata?.title).isEqualTo("Reported Day")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
     }
 
     @Test
