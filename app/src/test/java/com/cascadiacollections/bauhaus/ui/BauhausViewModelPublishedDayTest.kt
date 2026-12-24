@@ -6,9 +6,13 @@ import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.hasSize
 import assertk.assertions.isEqualTo
+import assertk.assertions.isFalse
 import assertk.assertions.isNull
+import assertk.assertions.isTrue
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
 import com.cascadiacollections.bauhaus.data.BauhausApi
+import com.cascadiacollections.bauhaus.data.BauhausHttpException
+import com.cascadiacollections.bauhaus.data.ServiceHealth
 import com.cascadiacollections.bauhaus.data.serviceToday
 import java.time.Duration
 import java.time.LocalDate
@@ -346,5 +350,88 @@ class BauhausViewModelPublishedDayTest {
             today.minusDays(4)
         )
         assertThat(vm.uiState.value.visibleDate).isEqualTo(today.minusDays(2))
+    }
+
+    @Test
+    fun `a rebase while filtered to a single untouched favorite keeps the favorites pager`() {
+        val today = serviceToday()
+        val initial = today.minusDays(2)
+        val newer = today.minusDays(1)
+        val api = FakeBauhausApi().apply {
+            metadataToReturn = ArtworkMetadata(title = "Initial", publishedDateRaw = initial.toString())
+            // Keep allBrowsableDates untouched at a single page.
+            archiveStart = initial
+        }
+        val vm = viewModelWith(SavedStateHandle(), api)
+        assertThat(vm.uiState.value.availableDates).containsExactly(initial)
+        vm.toggleFavorite()
+        vm.toggleFavoritesFilter()
+
+        api.metadataToReturn = ArtworkMetadata(title = "Newer", publishedDateRaw = newer.toString())
+        vm.refresh()
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(newer)
+        assertThat(state.showFavoritesOnly).isTrue()
+        assertThat(state.availableDates).containsExactly(initial)
+        assertThat(state.visibleDate).isEqualTo(initial)
+        assertThat(state.isFavorite).isTrue()
+    }
+
+    @Test
+    fun `re-anchoring forward from stale health loads metadata for the newly visible day`() {
+        val staleLatest = serviceToday().plusDays(1)
+        val api = FakeBauhausApi().apply {
+            todayMetadataError = BauhausHttpException(404, "/api/today.json")
+            healthToReturn = ServiceHealth(
+                status = ServiceHealth.STATUS_STALE,
+                date = staleLatest.toString(),
+                staleDays = 1
+            )
+            dateMetadata[staleLatest] = ArtworkMetadata(title = "Stale Latest", artist = "Klee")
+        }
+
+        val vm = viewModelWith(SavedStateHandle(), api)
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(staleLatest)
+        assertThat(state.visibleDate).isEqualTo(staleLatest)
+        assertThat(state.metadata?.title).isEqualTo("Stale Latest")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
+    }
+
+    @Test
+    fun `Set Now on an unconfirmed newest page populates metadata when the service answers`() = runTest {
+        val published = serviceToday().minusDays(1)
+        val api = FakeBauhausApi().apply { throwIOException = true }
+        val setter = RecordingWallpaperSetter()
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(),
+            setter
+        )
+        assertThat(vm.uiState.value.metadata).isNull()
+        assertThat(vm.uiState.value.metadataLoadFailed).isTrue()
+
+        api.throwIOException = false
+        api.metadataToReturn = ArtworkMetadata(
+            title = "Recovered",
+            artist = "Monet",
+            publishedDateRaw = published.toString()
+        )
+
+        vm.setWallpaperNow()
+        awaitSetNow(vm)
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(published)
+        assertThat(state.visibleDate).isEqualTo(published)
+        assertThat(state.metadata?.title).isEqualTo("Recovered")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
     }
 }

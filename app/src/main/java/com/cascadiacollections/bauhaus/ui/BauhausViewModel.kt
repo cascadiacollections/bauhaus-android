@@ -437,6 +437,17 @@ class BauhausViewModel(
         return next.withPreviewRatioFrom(metadata)
     }
 
+    private fun applyFetchedMetadata(date: LocalDate, metadata: ArtworkMetadata) {
+        _uiState.update { state ->
+            if (state.visibleDate == date) {
+                state.copy(isMetadataLoading = false, metadataLoadFailed = false)
+                    .showingMetadataFor(date, metadata)
+            } else {
+                state.withPreviewRatioFrom(metadata)
+            }
+        }
+    }
+
     /**
      * Fetches [date]'s metadata, paired with the day it actually belongs to.
      *
@@ -566,43 +577,33 @@ class BauhausViewModel(
         val cached = metadataByDate[latest]
         val visibleBefore = _uiState.value.visibleDate
         val updated = _uiState.updateAndGet { state ->
-            when {
-                untouched && state.availableDates == listOf(previous) -> state.copy(
+            if (!state.showFavoritesOnly) {
+                val confirmed = state.copy(
                     latestDate = latest,
                     latestDateStatus = LatestDateStatus.CONFIRMED,
-                    availableDates = listOf(latest),
-                    visibleDate = latest,
-                    isFavorite = latest in state.favoriteDates
+                    availableDates = allBrowsableDates
                 )
-
-                // Moved either way after browsing. Forward, the new day is a
-                // new page and the visible day stays put; back, a visible page
-                // on a day the service does not have moves to [latest].
-                !state.showFavoritesOnly -> {
-                    val confirmed = state.copy(
-                        latestDate = latest,
-                        latestDateStatus = LatestDateStatus.CONFIRMED,
-                        availableDates = allBrowsableDates
+                val moveVisible = (untouched && state.availableDates == listOf(previous)) ||
+                    state.visibleDate.isAfter(latest)
+                if (moveVisible) {
+                    val moved = confirmed.copy(
+                        visibleDate = latest,
+                        metadata = cached,
+                        isMetadataLoading = cached == null,
+                        metadataLoadFailed = false,
+                        isFavorite = latest in state.favoriteDates
                     )
-                    if (state.visibleDate.isAfter(latest)) {
-                        confirmed.copy(
-                            visibleDate = latest,
-                            metadata = cached,
-                            isMetadataLoading = cached == null,
-                            metadataLoadFailed = false,
-                            isFavorite = latest in state.favoriteDates
-                        )
-                    } else {
-                        confirmed
-                    }
+                    cached?.let { moved.withPreviewRatioFrom(it) } ?: moved
+                } else {
+                    confirmed
                 }
-
-                else -> state.copy(latestDate = latest, latestDateStatus = LatestDateStatus.CONFIRMED)
+            } else {
+                state.copy(latestDate = latest, latestDateStatus = LatestDateStatus.CONFIRMED)
             }
         }
         // Only a page moved here by this rebase needs loading; one already on
         // [latest] has its own load in flight or done.
-        val movedToLatest = visibleBefore.isAfter(latest) && updated.visibleDate == latest
+        val movedToLatest = visibleBefore != latest && updated.visibleDate == latest
         if (movedToLatest && cached == null) {
             loadMetadataForDate(latest)
         }
@@ -936,7 +937,9 @@ class BauhausViewModel(
                 val artDate: LocalDate? = if (isLatest &&
                     _uiState.value.latestDateStatus != LatestDateStatus.CONFIRMED
                 ) {
-                    fetchLatestMetadata().second.publishedDate
+                    val (resolvedDate, metadata) = fetchLatestMetadata()
+                    applyFetchedMetadata(resolvedDate, metadata)
+                    metadata.publishedDate
                 } else {
                     visibleDate
                 }
