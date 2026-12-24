@@ -3,8 +3,10 @@ package com.cascadiacollections.bauhaus.ui
 import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import assertk.assertThat
+import assertk.assertions.contains
 import assertk.assertions.containsExactly
 import assertk.assertions.isEqualTo
+import assertk.assertions.isFalse
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
 import com.cascadiacollections.bauhaus.data.serviceToday
 import java.time.Duration
@@ -108,5 +110,77 @@ class BauhausViewModelRebaseRaceTest {
         assertThat(state.availableDates.take(3)).containsExactly(published, published.minusDays(1), target)
         assertThat(state.availableDates.distinct()).isEqualTo(state.availableDates)
         assertThat(state.visibleDate).isEqualTo(target)
+    }
+
+    @Test
+    fun `a jump in flight to a day dropped by a backward rebase keeps visibleDate in availableDates`() {
+        val stalePublished = clockDay.minusDays(2)
+        val jumpedDay = clockDay.minusDays(1)
+        val staleMetadataGate = CompletableDeferred<Unit>()
+        val staleArchiveGate = CompletableDeferred<Unit>()
+        val api = FakeBauhausApi().apply {
+            metadataToReturn = ArtworkMetadata(title = "Stale", publishedDateRaw = stalePublished.toString())
+            todayMetadataGate = staleMetadataGate
+            archiveGate = staleArchiveGate
+        }
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle()
+        )
+
+        vm.jumpToDate(jumpedDay)
+        staleMetadataGate.complete(Unit)
+        staleArchiveGate.complete(Unit)
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(stalePublished)
+        assertThat(state.availableDates).contains(state.visibleDate)
+        assertThat(state.visibleDate).isEqualTo(stalePublished)
+    }
+
+    @Test
+    fun `selecting an unconfirmed newest page that rebases forward loads its own archive metadata`() {
+        val older = clockDay.minusDays(1)
+        val newerDay = clockDay.plusDays(1)
+        val api = FakeBauhausApi().apply {
+            throwIOException = true
+            dateMetadata[clockDay] = ArtworkMetadata(title = "Clock Day Archive", artist = "Klee")
+        }
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to older.toString(),
+                    "oldest_browsed_date" to older.toString()
+                )
+            )
+        )
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(older)
+        assertThat(vm.uiState.value.latestDateStatus).isEqualTo(LatestDateStatus.UNCONFIRMED)
+
+        // Network returns and the service has already moved on to a newer day;
+        // selecting clockDay triggers /api/today.json, which rebases forward
+        // while keeping visibleDate on clockDay.
+        api.throwIOException = false
+        api.metadataToReturn = ArtworkMetadata(
+            title = "Tomorrow",
+            artist = "Kandinsky",
+            publishedDateRaw = newerDay.toString()
+        )
+
+        vm.onArchivePageSelected(0)
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(newerDay)
+        assertThat(state.visibleDate).isEqualTo(clockDay)
+        assertThat(state.metadata?.title).isEqualTo("Clock Day Archive")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
     }
 }

@@ -783,6 +783,7 @@ class BauhausViewModel(
 
         viewModelScope.launch {
             archiveMutex.withLock {
+                if (date.isAfter(anchorDate)) return@withLock
                 if (date in allBrowsableDates) {
                     leaveFavoritesFilterUnlessFavorite(date)
                     selectDate(date)
@@ -822,23 +823,29 @@ class BauhausViewModel(
                 // read was in flight may have moved it (see newestBeforeLoaded).
                 val oldestNow = allBrowsableDates.lastOrNull() ?: anchorDate
                 allBrowsableDates += appended.filter { it.isBefore(oldestNow) }
-                leaveFavoritesFilterUnlessFavorite(date)
-
-                val cached = metadataByDate[date]
-                _uiState.update {
-                    it.copy(
-                        availableDates = if (it.showFavoritesOnly) it.availableDates else allBrowsableDates,
-                        visibleDate = date,
-                        metadata = cached,
-                        isMetadataLoading = cached == null,
-                        metadataLoadFailed = false,
-                        isFavorite = date in it.favoriteDates
-                    )
-                }
-                if (cached == null) {
-                    loadMetadataForDate(date)
-                }
+                // A backward rebase can drop the jumped day while the read was
+                // in flight; never point visibleDate at a day absent from the pager.
+                if (date !in allBrowsableDates) return@withLock
+                selectJumpedDate(date)
             }
+        }
+    }
+
+    private fun selectJumpedDate(date: LocalDate) {
+        leaveFavoritesFilterUnlessFavorite(date)
+        val cached = metadataByDate[date]
+        _uiState.update {
+            it.copy(
+                availableDates = if (it.showFavoritesOnly) it.availableDates else allBrowsableDates,
+                visibleDate = date,
+                metadata = cached,
+                isMetadataLoading = cached == null,
+                metadataLoadFailed = false,
+                isFavorite = date in it.favoriteDates
+            )
+        }
+        if (cached == null) {
+            loadMetadataForDate(date)
         }
     }
 
@@ -1267,18 +1274,7 @@ class BauhausViewModel(
             try {
                 val (resolved, metadata) = fetchMetadata(date)
                 metadataByDate[resolved] = metadata
-                _uiState.update { state ->
-                    val shown = state.showingMetadataFor(resolved, metadata)
-                    when (state.visibleDate) {
-                        resolved -> shown.copy(isMetadataLoading = false, metadataLoadFailed = false)
-
-                        // /api/today.json answered for another day, and the page
-                        // that asked is still on screen: it has nothing to show.
-                        date -> shown.copy(metadata = null, isMetadataLoading = false, metadataLoadFailed = true)
-
-                        else -> shown
-                    }
-                }
+                completeMetadataLoad(date, resolved, metadata)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1292,6 +1288,30 @@ class BauhausViewModel(
                     }
                 }
             }
+        }
+    }
+
+    private fun completeMetadataLoad(requestedDate: LocalDate, resolvedDate: LocalDate, metadata: ArtworkMetadata) {
+        val reloadKeptPage = requestedDate != resolvedDate && requestedDate != anchorDate
+        val updated = _uiState.updateAndGet { state ->
+            val shown = state.showingMetadataFor(resolvedDate, metadata)
+            when (state.visibleDate) {
+                resolvedDate -> shown.copy(isMetadataLoading = false, metadataLoadFailed = false)
+
+                // /api/today.json answered for another day while this page
+                // stayed on screen. If it is now an archive day, fetch its
+                // own metadata below instead of marking it failed.
+                requestedDate -> if (reloadKeptPage) {
+                    shown
+                } else {
+                    shown.copy(metadata = null, isMetadataLoading = false, metadataLoadFailed = true)
+                }
+
+                else -> shown
+            }
+        }
+        if (reloadKeptPage && updated.visibleDate == requestedDate && updated.metadata == null) {
+            loadMetadataForDate(requestedDate)
         }
     }
 
