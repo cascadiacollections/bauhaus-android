@@ -433,4 +433,118 @@ class BauhausViewModelPublishedDayTest {
         )
         assertThat(vm.uiState.value.visibleDate).isEqualTo(today.minusDays(2))
     }
+
+    @Test
+    fun `startup forward rebase on a restored browsed screen loads the kept visible page's metadata`() {
+        val today = serviceToday()
+        val older = today.minusDays(1)
+        val newerDay = today.plusDays(1)
+        val api = FakeBauhausApi().apply {
+            metadataToReturn = ArtworkMetadata(
+                title = "Tomorrow",
+                artist = "Kandinsky",
+                publishedDateRaw = newerDay.toString()
+            )
+            dateMetadata[today] = ArtworkMetadata(title = "Today Archive", artist = "Klee")
+        }
+
+        val vm = viewModelWith(
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to today.toString(),
+                    "oldest_browsed_date" to older.toString()
+                )
+            ),
+            api
+        )
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(newerDay)
+        assertThat(state.visibleDate).isEqualTo(today)
+        assertThat(state.metadata?.title).isEqualTo("Today Archive")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
+    }
+
+    @Test
+    fun `returning to an unconfirmed newest page that forward-rebases loads that page's metadata`() {
+        val today = serviceToday()
+        val older = today.minusDays(1)
+        val newerDay = today.plusDays(1)
+        val api = FakeBauhausApi().apply {
+            throwIOException = true
+            dateMetadata[older] = ArtworkMetadata(title = "Older", artist = "Archive")
+            dateMetadata[today] = ArtworkMetadata(title = "Today Archive", artist = "Klee")
+        }
+        val vm = viewModelWith(
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to older.toString(),
+                    "oldest_browsed_date" to older.toString()
+                )
+            ),
+            api
+        )
+        assertThat(vm.uiState.value.latestDateStatus).isEqualTo(LatestDateStatus.UNCONFIRMED)
+
+        api.throwIOException = false
+        api.metadataToReturn = ArtworkMetadata(
+            title = "Tomorrow",
+            artist = "Kandinsky",
+            publishedDateRaw = newerDay.toString()
+        )
+
+        vm.onArchivePageSelected(0)
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(newerDay)
+        assertThat(state.visibleDate).isEqualTo(today)
+        assertThat(state.metadata?.title).isEqualTo("Today Archive")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
+    }
+
+    @Test
+    fun `Set Now after a failed startup that forward-rebases loads the kept visible page's metadata`() = runTest {
+        val today = serviceToday()
+        val older = today.minusDays(1)
+        val newerDay = today.plusDays(1)
+        val api = FakeBauhausApi().apply {
+            throwIOException = true
+            dateMetadata[today] = ArtworkMetadata(title = "Today Archive", artist = "Klee")
+        }
+        val setter = RecordingWallpaperSetter()
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to today.toString(),
+                    "oldest_browsed_date" to older.toString()
+                )
+            ),
+            setter
+        )
+        assertThat(vm.uiState.value.metadata).isNull()
+        assertThat(vm.uiState.value.metadataLoadFailed).isTrue()
+
+        api.throwIOException = false
+        api.metadataToReturn = ArtworkMetadata(
+            title = "Tomorrow",
+            artist = "Kandinsky",
+            publishedDateRaw = newerDay.toString()
+        )
+
+        vm.setWallpaperNow()
+        awaitSetNow(vm)
+
+        val state = vm.uiState.value
+        assertThat(state.latestDate).isEqualTo(newerDay)
+        assertThat(state.visibleDate).isEqualTo(today)
+        assertThat(state.metadata?.title).isEqualTo("Today Archive")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
+    }
 }

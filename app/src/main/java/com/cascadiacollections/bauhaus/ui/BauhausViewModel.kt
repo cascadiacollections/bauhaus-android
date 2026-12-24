@@ -362,20 +362,13 @@ class BauhausViewModel(
                 .filter { !_uiState.value.reachedArchiveStart }
                 .collectRequests { appendNextOlderDate() }
         }
+        val initialDate = anchorDate
         viewModelScope.launch {
             try {
                 // Keyed by the day the service says it served, not the clock's
                 // guess: the guess is the wrong cache key once the service answers.
                 val (date, metadata) = fetchLatestMetadata()
-                metadataByDate[date] = metadata
-                _uiState.update {
-                    if (it.visibleDate == date) {
-                        it.copy(isMetadataLoading = false, metadataLoadFailed = false)
-                            .showingMetadataFor(date, metadata)
-                    } else {
-                        it.withPreviewRatioFrom(metadata)
-                    }
-                }
+                publishLatestMetadata(initialDate, date, metadata)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -940,7 +933,7 @@ class BauhausViewModel(
                 val artDate: LocalDate? = if (isLatest &&
                     _uiState.value.latestDateStatus != LatestDateStatus.CONFIRMED
                 ) {
-                    resolveLatestForWallpaper()
+                    resolveLatestForWallpaper(visibleDate)
                 } else {
                     visibleDate
                 }
@@ -982,10 +975,15 @@ class BauhausViewModel(
         }
     }
 
-    private suspend fun resolveLatestForWallpaper(): LocalDate? {
+    private suspend fun resolveLatestForWallpaper(requestedDate: LocalDate): LocalDate? {
         val (resolvedDate, metadata) = fetchLatestMetadata()
+        publishLatestMetadata(requestedDate, resolvedDate, metadata)
+        return metadata.publishedDate
+    }
+
+    private fun publishLatestMetadata(requestedDate: LocalDate, resolvedDate: LocalDate, metadata: ArtworkMetadata) {
         metadataByDate[resolvedDate] = metadata
-        _uiState.update { state ->
+        val updated = _uiState.updateAndGet { state ->
             if (state.visibleDate == resolvedDate) {
                 state.copy(isMetadataLoading = false, metadataLoadFailed = false)
                     .showingMetadataFor(resolvedDate, metadata)
@@ -993,7 +991,15 @@ class BauhausViewModel(
                 state.withPreviewRatioFrom(metadata)
             }
         }
-        return metadata.publishedDate
+        // Discovering a newer day after browsing keeps visibleDate on
+        // requestedDate. Load that page's own metadata now that it is no longer
+        // the newest page so it neither stays loading nor remains failed.
+        if (updated.visibleDate == requestedDate &&
+            updated.visibleDate != resolvedDate &&
+            updated.metadata == null
+        ) {
+            loadMetadataForDate(requestedDate)
+        }
     }
 
     fun shareCurrentArtwork() {
@@ -1266,19 +1272,7 @@ class BauhausViewModel(
             }
             try {
                 val (resolved, metadata) = fetchMetadata(date)
-                metadataByDate[resolved] = metadata
-                _uiState.update { state ->
-                    val shown = state.showingMetadataFor(resolved, metadata)
-                    when (state.visibleDate) {
-                        resolved -> shown.copy(isMetadataLoading = false, metadataLoadFailed = false)
-
-                        // /api/today.json answered for another day, and the page
-                        // that asked is still on screen: it has nothing to show.
-                        date -> shown.copy(metadata = null, isMetadataLoading = false, metadataLoadFailed = true)
-
-                        else -> shown
-                    }
-                }
+                completeMetadataLoad(date, resolved, metadata)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1292,6 +1286,31 @@ class BauhausViewModel(
                     }
                 }
             }
+        }
+    }
+
+    private fun completeMetadataLoad(requestedDate: LocalDate, resolvedDate: LocalDate, metadata: ArtworkMetadata) {
+        metadataByDate[resolvedDate] = metadata
+        val reloadRequested = resolvedDate != requestedDate &&
+            (requestedDate != anchorDate || _uiState.value.latestDateStatus == LatestDateStatus.CONFIRMED)
+        val updated = _uiState.updateAndGet { state ->
+            val shown = state.showingMetadataFor(resolvedDate, metadata)
+            when (state.visibleDate) {
+                resolvedDate -> shown.copy(isMetadataLoading = false, metadataLoadFailed = false)
+
+                requestedDate -> if (reloadRequested) {
+                    shown
+                } else {
+                    // /api/today.json answered for another day, and the page
+                    // that asked is still on screen: it has nothing to show.
+                    shown.copy(metadata = null, isMetadataLoading = false, metadataLoadFailed = true)
+                }
+
+                else -> shown
+            }
+        }
+        if (reloadRequested && updated.visibleDate == requestedDate && updated.metadata == null) {
+            loadMetadataForDate(requestedDate)
         }
     }
 
