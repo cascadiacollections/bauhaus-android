@@ -2,6 +2,7 @@ package com.cascadiacollections.bauhaus.worker
 
 import android.Manifest
 import android.app.Application
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.Context
 import android.graphics.Bitmap
@@ -472,6 +473,60 @@ class WallpaperWorkerTest {
         buildWorker(FakeSettings(lastUpdated = "2000-01-01"), api, userInitiated = true).doWork()
 
         assertThat(postedNotifications()).hasSize(1)
+    }
+
+    @Test
+    fun `a user-initiated run clears the updating notification while waiting to retry`() = runTest {
+        shadowOf(RuntimeEnvironment.getApplication())
+            .grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val api = FakeApi(
+            imageError = BauhausNetworkException("/api/2026-10-04", IOException("Unable to resolve host"))
+        )
+
+        val result = buildWorker(
+            FakeSettings(lastUpdated = "2000-01-01"),
+            api,
+            runAttemptCount = 0,
+            userInitiated = true
+        ).doWork()
+
+        assertThat(result).isEqualTo(ListenableWorker.Result.retry())
+        assertThat(postedNotifications()).isEmpty()
+    }
+
+    @Test
+    fun `the final allowed attempt fails immediately and posts the failure notice`() = runTest {
+        shadowOf(RuntimeEnvironment.getApplication())
+            .grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val api = FakeApi(imageError = BauhausHttpException(503, "/api/2026-10-04"))
+
+        val result = buildWorker(
+            FakeSettings(lastUpdated = "2000-01-01"),
+            api,
+            runAttemptCount = 2,
+            userInitiated = true
+        ).doWork()
+
+        assertThat(result).isEqualTo(ListenableWorker.Result.failure())
+        val notifications = postedNotifications()
+        assertThat(notifications).hasSize(1)
+        assertThat(notifications.single().flags and Notification.FLAG_ONGOING_EVENT).isEqualTo(0)
+    }
+
+    @Test
+    fun `the final allowed attempt on a daily run fails immediately without notifying`() = runTest {
+        shadowOf(RuntimeEnvironment.getApplication())
+            .grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val api = FakeApi(imageError = BauhausHttpException(503, "/api/2026-10-04"))
+
+        val result = buildWorker(
+            FakeSettings(lastUpdated = "2000-01-01"),
+            api,
+            runAttemptCount = 2
+        ).doWork()
+
+        assertThat(result).isEqualTo(ListenableWorker.Result.failure())
+        assertThat(postedNotifications()).isEmpty()
     }
 
     private class RecordingScheduler : WallpaperScheduler {

@@ -311,7 +311,11 @@ class WallpaperWorker(context: Context, params: WorkerParameters, private val de
         } else {
             AppLogger.error(TAG, event, message, e)
         }
-        if (!permanent) return Result.retry()
+        val exhausted = runAttemptCount + 1 >= MAX_RETRIES
+        if (!permanent && !exhausted) {
+            if (userInitiated) WallpaperNotifier.clear(applicationContext)
+            return Result.retry()
+        }
         if (userInitiated) WallpaperNotifier.showFailed(applicationContext)
         return Result.failure()
     }
