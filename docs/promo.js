@@ -137,13 +137,12 @@ function applyVisibility(doc, decision) {
 }
 
 function mount(doc, view, now) {
-  var decision = decide({
-    now: now == null ? new Date() : now,
-    search: (view.location && view.location.search) || "",
-    dismissed: readDismissed(storageOf(view)),
-  });
-
   var bind = function () {
+    var decision = decide({
+      now: now == null ? new Date() : now,
+      search: (view.location && view.location.search) || "",
+      dismissed: readDismissed(storageOf(view)),
+    });
     var banner = applyVisibility(doc, decision);
     if (!banner) return;
     var button = banner.querySelector("[data-promo-dismiss]");

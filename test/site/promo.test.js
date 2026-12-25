@@ -288,6 +288,18 @@ test("preview shows the banner again after dismissal", () => {
   assert.equal(doc.section.hidden, false);
 });
 
+test("a page that finishes loading at the exclusive end keeps the promo hidden", (t) => {
+  const doc = fakeDocument();
+  doc.readyState = "loading";
+  const end = atLosAngeles(PROMO.endExclusive).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now: end - 1 });
+  promo.mount(doc, {});
+  t.mock.timers.tick(1);
+  doc.listeners.DOMContentLoaded();
+  assert.equal(doc.banner.hidden, true);
+  assert.equal(doc.section.hidden, true);
+});
+
 test("dismiss is bound after DOMContentLoaded while the document is loading", () => {
   const doc = fakeDocument();
   doc.readyState = "loading";
