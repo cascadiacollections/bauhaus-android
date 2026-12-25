@@ -5,6 +5,8 @@ import androidx.lifecycle.SavedStateHandle
 import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.isEqualTo
+import assertk.assertions.isFalse
+import assertk.assertions.isTrue
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
 import com.cascadiacollections.bauhaus.data.serviceToday
 import java.time.Duration
@@ -13,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Before
@@ -108,5 +111,81 @@ class BauhausViewModelRebaseRaceTest {
         assertThat(state.availableDates.take(3)).containsExactly(published, published.minusDays(1), target)
         assertThat(state.availableDates.distinct()).isEqualTo(state.availableDates)
         assertThat(state.visibleDate).isEqualTo(target)
+    }
+
+    @Test
+    fun `startup rebase while filtering a single favorite matching the initial day keeps the favorites pager`() =
+        runTest {
+            val newerDay = clockDay.plusDays(1)
+            val favSettings = FakeSettingsRepository(RuntimeEnvironment.getApplication())
+            favSettings.toggleFavorite(clockDay.toString())
+            val favApi = FakeBauhausApi().apply {
+                metadataToReturn = ArtworkMetadata(
+                    title = "Newer",
+                    artist = "Kandinsky",
+                    publishedDateRaw = newerDay.toString()
+                )
+                dateMetadata[clockDay] = ArtworkMetadata(title = "Favorited Day", artist = "Klee")
+            }
+            val favVm = BauhausViewModel(
+                RuntimeEnvironment.getApplication(),
+                favSettings,
+                favApi,
+                FakeWallpaperScheduler(),
+                SavedStateHandle(mapOf("show_favorites_only" to true))
+            )
+
+            val state = favVm.uiState.value
+            assertThat(state.latestDate).isEqualTo(newerDay)
+            assertThat(state.showFavoritesOnly).isTrue()
+            assertThat(state.availableDates).containsExactly(clockDay)
+            assertThat(state.visibleDate).isEqualTo(clockDay)
+            assertThat(state.isFavorite).isTrue()
+            assertThat(state.metadata?.title).isEqualTo("Favorited Day")
+            assertThat(state.isMetadataLoading).isFalse()
+            assertThat(state.metadataLoadFailed).isFalse()
+        }
+
+    @Test
+    fun `refresh rebase while filtering a single favorite matching the initial day keeps the favorites pager`() {
+        val newerDay = clockDay.plusDays(1)
+        val favSettings = FakeSettingsRepository(RuntimeEnvironment.getApplication())
+        val favApi = FakeBauhausApi().apply {
+            metadataToReturn = ArtworkMetadata(
+                title = "Initial Day",
+                artist = "Klee",
+                publishedDateRaw = clockDay.toString()
+            )
+        }
+        val favVm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            favSettings,
+            favApi,
+            FakeWallpaperScheduler(),
+            SavedStateHandle()
+        )
+        favVm.toggleFavorite()
+        favVm.toggleFavoritesFilter()
+        assertThat(favVm.uiState.value.showFavoritesOnly).isTrue()
+        assertThat(favVm.uiState.value.availableDates).containsExactly(clockDay)
+
+        // The service publishes a newer day while the user stays in favorites-only
+        // mode on their sole favorite (clockDay) without having browsed the archive.
+        favApi.metadataToReturn = ArtworkMetadata(
+            title = "Newer",
+            artist = "Kandinsky",
+            publishedDateRaw = newerDay.toString()
+        )
+        favVm.refresh()
+
+        val state = favVm.uiState.value
+        assertThat(state.latestDate).isEqualTo(newerDay)
+        assertThat(state.showFavoritesOnly).isTrue()
+        assertThat(state.availableDates).containsExactly(clockDay)
+        assertThat(state.visibleDate).isEqualTo(clockDay)
+        assertThat(state.isFavorite).isTrue()
+        assertThat(state.metadata?.title).isEqualTo("Initial Day")
+        assertThat(state.isMetadataLoading).isFalse()
+        assertThat(state.metadataLoadFailed).isFalse()
     }
 }
