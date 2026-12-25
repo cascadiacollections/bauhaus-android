@@ -269,6 +269,14 @@ class BauhausViewModel(
                 .toLongArray()
         }
 
+    /**
+     * Visible date restored from [SavedStateHandle] while in favorites-only mode
+     * that fell outside [allBrowsableDates]. Held until [SettingsStore.favorites]
+     * emits so a favorited archive artwork survives process death without
+     * fetching an unvalidated date first.
+     */
+    private var pendingRestoredFavoriteDate: LocalDate? = null
+
     /** Minimum milliseconds between user-initiated refreshes (DOS guard). */
     private val refreshCooldownMs: Long = 30_000L
     private var lastRefreshAt: Long = 0L
@@ -323,6 +331,8 @@ class BauhausViewModel(
         viewModelScope.launch {
             settings.favorites.collect { favStrings ->
                 val favDates = favStrings.mapNotNull { runCatching { LocalDate.parse(it) }.getOrNull() }.toSet()
+                val restoredFavorite = pendingRestoredFavoriteDate
+                pendingRestoredFavoriteDate = null
                 val previousVisible = _uiState.value.visibleDate
                 val updated = _uiState.updateAndGet { state ->
                     val newAvailableDates = if (state.showFavoritesOnly) {
@@ -330,10 +340,14 @@ class BauhausViewModel(
                     } else {
                         state.availableDates
                     }
-                    val newVisibleDate = if (state.showFavoritesOnly && state.visibleDate !in newAvailableDates) {
-                        newAvailableDates.firstOrNull() ?: state.visibleDate
-                    } else {
-                        state.visibleDate
+                    val newVisibleDate = when {
+                        state.showFavoritesOnly && restoredFavorite != null && restoredFavorite in newAvailableDates ->
+                            restoredFavorite
+
+                        state.showFavoritesOnly && state.visibleDate !in newAvailableDates ->
+                            newAvailableDates.firstOrNull() ?: state.visibleDate
+
+                        else -> state.visibleDate
                     }
                     val dateChanged = newVisibleDate != state.visibleDate
                     val cached = metadataByDate[newVisibleDate]
@@ -503,11 +517,12 @@ class BauhausViewModel(
             }
         }
 
-        val restoredVisible = savedState.get<String>(KEY_VISIBLE_DATE)
-            ?.toLocalDateOrNull()
-            ?.takeIf { it in allBrowsableDates }
-            ?: anchorDate
         val restoredFavoritesOnly = savedState.get<Boolean>(KEY_SHOW_FAVORITES_ONLY) == true
+        val savedVisible = savedState.get<String>(KEY_VISIBLE_DATE)?.toLocalDateOrNull()
+        val restoredVisible = savedVisible?.takeIf { it in allBrowsableDates } ?: anchorDate
+        pendingRestoredFavoriteDate = savedVisible?.takeIf {
+            restoredFavoritesOnly && it !in allBrowsableDates
+        }
 
         _uiState.update {
             it.copy(
@@ -724,6 +739,7 @@ class BauhausViewModel(
      * loading it otherwise.
      */
     private fun selectDate(date: LocalDate) {
+        pendingRestoredFavoriteDate = null
         val cached = metadataByDate[date]
         _uiState.update {
             it.copy(
@@ -773,6 +789,7 @@ class BauhausViewModel(
     fun jumpToDate(date: LocalDate) {
         if (date.isAfter(anchorDate)) return
         if (date == _uiState.value.visibleDate) return
+        pendingRestoredFavoriteDate = null
 
         viewModelScope.launch {
             archiveMutex.withLock {
@@ -863,6 +880,7 @@ class BauhausViewModel(
      * sorted favorites list; exiting restores [allBrowsableDates].
      */
     fun toggleFavoritesFilter() {
+        pendingRestoredFavoriteDate = null
         val previousVisible = _uiState.value.visibleDate
         val updated = _uiState.updateAndGet { it.withToggledFavoritesFilter() }
         if (updated.metadata == null && (updated.visibleDate != previousVisible || !updated.isMetadataLoading)) {
