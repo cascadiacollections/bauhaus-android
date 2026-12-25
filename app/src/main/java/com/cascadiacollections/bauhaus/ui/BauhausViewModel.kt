@@ -560,7 +560,7 @@ class BauhausViewModel(
         val visibleBefore = _uiState.value.visibleDate
         val updated = _uiState.updateAndGet { state ->
             when {
-                untouched && state.availableDates == listOf(previous) -> state.copy(
+                untouched && !state.showFavoritesOnly && state.availableDates == listOf(previous) -> state.copy(
                     latestDate = latest,
                     latestDateStatus = LatestDateStatus.CONFIRMED,
                     availableDates = listOf(latest)
