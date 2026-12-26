@@ -236,4 +236,77 @@ class BauhausViewModelRebaseRaceTest {
         assertThat(vm.uiState.value.visibleDate).isEqualTo(confirmedDay)
         assertThat(vm.uiState.value.availableDates).contains(confirmedDay)
     }
+
+    @Test
+    fun `forward rebase on an untouched single-page pager clears reachedArchiveStart and loads older days`() {
+        val firstDay = serviceToday()
+        val secondDay = firstDay.plusDays(1)
+        val api = FakeBauhausApi().apply {
+            archiveStart = firstDay
+            metadataToReturn = ArtworkMetadata(
+                title = "First Day",
+                artist = "Klee",
+                publishedDateRaw = firstDay.toString()
+            )
+        }
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle()
+        )
+        vm.onArchivePageSelected(0)
+        assertThat(vm.uiState.value.reachedArchiveStart).isTrue()
+        assertThat(vm.uiState.value.availableDates).containsExactly(firstDay)
+
+        api.metadataToReturn = ArtworkMetadata(
+            title = "Second Day",
+            artist = "Kandinsky",
+            publishedDateRaw = secondDay.toString()
+        )
+        vm.refresh()
+
+        assertThat(vm.uiState.value.latestDate).isEqualTo(secondDay)
+        assertThat(vm.uiState.value.reachedArchiveStart).isFalse()
+        assertThat(vm.uiState.value.availableDates).containsExactly(secondDay, firstDay)
+    }
+
+    @Test
+    fun `backward rebase after hitting browse depth clears reachedArchiveStart so newly in-range days append`() {
+        val depthLimit = clockDay.minusDays(BauhausViewModel.MAX_BROWSE_DEPTH_DAYS)
+        val newlyInRange = depthLimit.minusDays(1)
+        val gate = CompletableDeferred<Unit>()
+        val api = FakeBauhausApi().apply {
+            archiveStart = newlyInRange.minusDays(5)
+            metadataToReturn = ArtworkMetadata(
+                title = "Yesterday",
+                artist = "Klee",
+                publishedDateRaw = published.toString()
+            )
+            todayMetadataGate = gate
+        }
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to depthLimit.toString(),
+                    "oldest_browsed_date" to depthLimit.toString()
+                )
+            )
+        )
+
+        vm.onArchivePageSelected(vm.uiState.value.availableDates.lastIndex)
+        assertThat(vm.uiState.value.reachedArchiveStart).isTrue()
+        assertThat(vm.uiState.value.availableDates.last()).isEqualTo(depthLimit)
+
+        gate.complete(Unit)
+
+        assertThat(vm.uiState.value.latestDate).isEqualTo(published)
+        assertThat(vm.uiState.value.reachedArchiveStart).isFalse()
+        assertThat(vm.uiState.value.availableDates.last()).isEqualTo(newlyInRange)
+    }
 }

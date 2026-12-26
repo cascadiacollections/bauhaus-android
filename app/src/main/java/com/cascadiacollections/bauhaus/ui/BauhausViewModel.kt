@@ -571,13 +571,20 @@ class BauhausViewModel(
 
         val untouched = allBrowsableDates == listOf(previous)
         rebaseBrowsableDates(previous, latest, untouched)
+        // Re-seeding an untouched single-page pager replaces the oldest loaded
+        // day, and a backward rebase shifts the browse-depth bound older; either
+        // way a previously reached archive end can now have older days.
+        val clearArchiveStart = untouched || latest.isBefore(previous)
         val cached = metadataByDate[latest]
         val visibleBefore = _uiState.value.visibleDate
         val updated = _uiState.updateAndGet { state ->
+            val base = state.copy(
+                latestDate = latest,
+                latestDateStatus = LatestDateStatus.CONFIRMED,
+                reachedArchiveStart = state.reachedArchiveStart && !clearArchiveStart
+            )
             when {
-                untouched && !state.showFavoritesOnly && state.availableDates == listOf(previous) -> state.copy(
-                    latestDate = latest,
-                    latestDateStatus = LatestDateStatus.CONFIRMED,
+                untouched && !state.showFavoritesOnly && state.availableDates == listOf(previous) -> base.copy(
                     availableDates = listOf(latest)
                 ).movingVisibleTo(latest, cached)
 
@@ -585,11 +592,7 @@ class BauhausViewModel(
                 // new page and the visible day stays put; back, a visible page
                 // on a day the service does not have moves to [latest].
                 !state.showFavoritesOnly -> {
-                    val confirmed = state.copy(
-                        latestDate = latest,
-                        latestDateStatus = LatestDateStatus.CONFIRMED,
-                        availableDates = allBrowsableDates
-                    )
+                    val confirmed = base.copy(availableDates = allBrowsableDates)
                     if (state.visibleDate.isAfter(latest)) {
                         confirmed.movingVisibleTo(latest, cached)
                     } else {
@@ -597,7 +600,7 @@ class BauhausViewModel(
                     }
                 }
 
-                else -> state.copy(latestDate = latest, latestDateStatus = LatestDateStatus.CONFIRMED)
+                else -> base
             }
         }
         // Only a page moved here by this rebase needs loading; one already on
