@@ -668,13 +668,13 @@ class BauhausViewModelTest {
 
     @Test
     fun `jumpToDate ignores future dates`() {
-        val initialState = viewModel.uiState.value
-        val futureDate = initialState.visibleDate.plusDays(1)
+        (val visibleDate, val availableDates) = viewModel.uiState.value
+        val futureDate = visibleDate.plusDays(1)
 
         viewModel.jumpToDate(futureDate)
 
-        assertThat(viewModel.uiState.value.visibleDate).isEqualTo(initialState.visibleDate)
-        assertThat(viewModel.uiState.value.availableDates).isEqualTo(initialState.availableDates)
+        assertThat(viewModel.uiState.value.visibleDate).isEqualTo(visibleDate)
+        assertThat(viewModel.uiState.value.availableDates).isEqualTo(availableDates)
     }
 
     @Test
