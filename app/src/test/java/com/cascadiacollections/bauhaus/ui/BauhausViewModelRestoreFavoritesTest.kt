@@ -103,4 +103,65 @@ class BauhausViewModelRestoreFavoritesTest {
         assertThat(vm.uiState.value.metadata?.title).isEqualTo("Kept Favorite")
         assertThat(api.fetchedMetadataDates).containsExactly(keptFavorite)
     }
+
+    @Test
+    fun `exiting favorites-only mode appends an older archive day when only one page is loaded`() = runTest {
+        val today = serviceToday()
+        val settings = FakeSettingsRepository(RuntimeEnvironment.getApplication()).apply {
+            toggleFavorite(today.toString())
+        }
+        val api = FakeBauhausApi()
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            settings,
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to today.toString(),
+                    "oldest_browsed_date" to today.toString(),
+                    "show_favorites_only" to true
+                )
+            )
+        )
+        assertThat(vm.uiState.value.showFavoritesOnly).isTrue()
+        assertThat(vm.uiState.value.availableDates).containsExactly(today)
+
+        vm.toggleFavoritesFilter()
+
+        assertThat(vm.uiState.value.showFavoritesOnly).isFalse()
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(today)
+        assertThat(vm.uiState.value.availableDates).containsExactly(today, today.minusDays(1))
+    }
+
+    @Test
+    fun `jumping out of favorites-only mode onto the sole loaded day appends an older archive day`() = runTest {
+        val today = serviceToday()
+        val olderFavorite = today.minusDays(10)
+        val settings = FakeSettingsRepository(RuntimeEnvironment.getApplication()).apply {
+            toggleFavorite(olderFavorite.toString())
+        }
+        val api = FakeBauhausApi()
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            settings,
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to olderFavorite.toString(),
+                    "oldest_browsed_date" to today.toString(),
+                    "show_favorites_only" to true
+                )
+            )
+        )
+        assertThat(vm.uiState.value.showFavoritesOnly).isTrue()
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(olderFavorite)
+
+        vm.jumpToDate(today)
+
+        assertThat(vm.uiState.value.showFavoritesOnly).isFalse()
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(today)
+        assertThat(vm.uiState.value.availableDates).containsExactly(today, today.minusDays(1))
+    }
 }
