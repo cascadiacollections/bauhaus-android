@@ -771,6 +771,21 @@ class BauhausViewModel(
         }
     }
 
+    private fun selectIfAlreadyInPager(date: LocalDate): Boolean = when {
+        _uiState.value.showFavoritesOnly && date in _uiState.value.favoriteDates -> {
+            selectDate(date)
+            true
+        }
+
+        date in allBrowsableDates -> {
+            leaveFavoritesFilterUnlessFavorite(date)
+            selectDate(date)
+            true
+        }
+
+        else -> false
+    }
+
     /**
      * Jumps the pager to [date], extending the archive backwards if needed.
      *
@@ -793,11 +808,7 @@ class BauhausViewModel(
 
         viewModelScope.launch {
             archiveMutex.withLock {
-                if (date in allBrowsableDates) {
-                    leaveFavoritesFilterUnlessFavorite(date)
-                    selectDate(date)
-                    return@withLock
-                }
+                if (selectIfAlreadyInPager(date)) return@withLock
 
                 val oldestLoaded = allBrowsableDates.lastOrNull() ?: anchorDate
                 if (!date.isBefore(oldestLoaded)) {

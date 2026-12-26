@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import assertk.assertThat
 import assertk.assertions.contains
+import assertk.assertions.isEmpty
 import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
 import assertk.assertions.isTrue
@@ -91,6 +92,25 @@ class BauhausViewModelPagerInvariantTest {
         assertThat(state.visibleDate).isEqualTo(favourite)
         assertThat(state.showFavoritesOnly).isTrue()
         assertThat(state.availableDates).isEqualTo(listOf(today, favourite))
+    }
+
+    @Test
+    fun `a jump to a favourite outside the loaded archive works offline without an archive read`() = runTest {
+        val today = viewModel.uiState.value.visibleDate
+        val farFavourite = today.minusDays(800)
+        fakeSettings.toggleFavorite(today.toString())
+        fakeSettings.toggleFavorite(farFavourite.toString())
+        viewModel.toggleFavoritesFilter()
+
+        fakeApi.archiveRequests.clear()
+        fakeApi.throwIOException = true
+        viewModel.jumpToDate(farFavourite)
+
+        val state = viewModel.uiState.value
+        assertThat(state.visibleDate).isEqualTo(farFavourite)
+        assertThat(state.showFavoritesOnly).isTrue()
+        assertThat(state.availableDates).isEqualTo(listOf(today, farFavourite))
+        assertThat(fakeApi.archiveRequests).isEmpty()
     }
 
     /**
