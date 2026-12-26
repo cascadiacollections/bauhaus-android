@@ -150,18 +150,20 @@ class WorkManagerWallpaperScheduler(
     }
 
     override fun rephaseDaily() {
+        val delay = delayUntilNextDailyRun(clock.instant()).let { if (it.isZero) Duration.ofDays(1) else it }
         WorkManager.getInstance(context).enqueueUniquePeriodicWork(
             WallpaperWorker.WORK_NAME,
             ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE,
-            dailyRequest()
+            dailyRequest(delay)
         )
     }
 
-    private fun dailyRequest(): PeriodicWorkRequest = PeriodicWorkRequestBuilder<WallpaperWorker>(Duration.ofDays(1))
-        .setInitialDelay(delayUntilNextDailyRun(clock.instant()))
-        .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
-        .addTag(WallpaperWorker.TAG)
-        .build()
+    private fun dailyRequest(initialDelay: Duration = delayUntilNextDailyRun(clock.instant())): PeriodicWorkRequest =
+        PeriodicWorkRequestBuilder<WallpaperWorker>(Duration.ofDays(1))
+            .setInitialDelay(initialDelay)
+            .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+            .addTag(WallpaperWorker.TAG)
+            .build()
 
     override fun requestImmediateUpdate() {
         val workRequest = OneTimeWorkRequestBuilder<WallpaperWorker>()
