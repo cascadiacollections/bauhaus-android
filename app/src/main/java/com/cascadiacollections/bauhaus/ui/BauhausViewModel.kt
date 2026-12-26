@@ -792,8 +792,10 @@ class BauhausViewModel(
         pendingRestoredFavoriteDate = null
 
         viewModelScope.launch {
+            var leftFavorites = false
             archiveMutex.withLock {
                 if (date in allBrowsableDates) {
+                    leftFavorites = _uiState.value.showFavoritesOnly
                     leaveFavoritesFilterUnlessFavorite(date)
                     selectDate(date)
                     return@withLock
@@ -849,6 +851,7 @@ class BauhausViewModel(
                     loadMetadataForDate(date)
                 }
             }
+            requestOlderPageIfLeftFavoritesOntoSinglePage(leftFavorites)
         }
     }
 
@@ -881,10 +884,23 @@ class BauhausViewModel(
      */
     fun toggleFavoritesFilter() {
         pendingRestoredFavoriteDate = null
+        val wasFavoritesOnly = _uiState.value.showFavoritesOnly
         val previousVisible = _uiState.value.visibleDate
         val updated = _uiState.updateAndGet { it.withToggledFavoritesFilter() }
         if (updated.metadata == null && (updated.visibleDate != previousVisible || !updated.isMetadataLoading)) {
             loadMetadataForDate(updated.visibleDate)
+        }
+        requestOlderPageIfLeftFavoritesOntoSinglePage(wasFavoritesOnly)
+    }
+
+    /**
+     * Leaving favorites-only onto a single chronological page (e.g. after process
+     * death while filtered) keeps the pager's `settledPage` at 0, so the pager
+     * will not ask for an older page on its own.
+     */
+    private fun requestOlderPageIfLeftFavoritesOntoSinglePage(wasFavoritesOnly: Boolean) {
+        if (wasFavoritesOnly && _uiState.value.availableDates.size == 1) {
+            requestOlderPageIfAtEnd()
         }
     }
 

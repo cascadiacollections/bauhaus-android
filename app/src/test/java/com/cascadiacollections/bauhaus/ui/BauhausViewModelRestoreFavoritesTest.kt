@@ -103,4 +103,65 @@ class BauhausViewModelRestoreFavoritesTest {
         assertThat(vm.uiState.value.metadata?.title).isEqualTo("Kept Favorite")
         assertThat(api.fetchedMetadataDates).containsExactly(keptFavorite)
     }
+
+    @Test
+    fun `exiting favorites-only mode after process death loads an older page to swipe to`() = runTest {
+        val today = serviceToday()
+        val olderFavorite = today.minusDays(10)
+        val settings = FakeSettingsRepository(RuntimeEnvironment.getApplication()).apply {
+            toggleFavorite(olderFavorite.toString())
+        }
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            settings,
+            FakeBauhausApi(),
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to olderFavorite.toString(),
+                    "oldest_browsed_date" to today.toString(),
+                    "show_favorites_only" to true
+                )
+            )
+        )
+        // Mirrors pager mount on page 0 while favorites-only is active: skipped while filtered.
+        vm.onArchivePageSelected(0)
+
+        vm.toggleFavoritesFilter()
+
+        val state = vm.uiState.value
+        assertThat(state.showFavoritesOnly).isFalse()
+        assertThat(state.visibleDate).isEqualTo(today)
+        assertThat(state.availableDates).containsExactly(today, today.minusDays(1))
+    }
+
+    @Test
+    fun `jumping from favorites-only mode to a non-favorite newest day loads an older page to swipe to`() = runTest {
+        val today = serviceToday()
+        val olderFavorite = today.minusDays(10)
+        val settings = FakeSettingsRepository(RuntimeEnvironment.getApplication()).apply {
+            toggleFavorite(olderFavorite.toString())
+        }
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            settings,
+            FakeBauhausApi(),
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to olderFavorite.toString(),
+                    "oldest_browsed_date" to today.toString(),
+                    "show_favorites_only" to true
+                )
+            )
+        )
+        vm.onArchivePageSelected(0)
+
+        vm.jumpToDate(today)
+
+        val state = vm.uiState.value
+        assertThat(state.showFavoritesOnly).isFalse()
+        assertThat(state.visibleDate).isEqualTo(today)
+        assertThat(state.availableDates).containsExactly(today, today.minusDays(1))
+    }
 }
