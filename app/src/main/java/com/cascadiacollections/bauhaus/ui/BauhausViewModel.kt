@@ -805,8 +805,8 @@ class BauhausViewModel(
         viewModelScope.launch {
             var requestOlder = false
             archiveMutex.withLock {
-                if (date in allBrowsableDates) {
-                    requestOlder = jumpToLoadedDate(date)
+                requestOlder = if (date in allBrowsableDates) {
+                    jumpToLoadedDate(date)
                 } else {
                     jumpToUnloadedDate(date)
                 }
@@ -817,47 +817,54 @@ class BauhausViewModel(
         }
     }
 
-    private suspend fun jumpToUnloadedDate(date: LocalDate) {
+    private suspend fun jumpToUnloadedDate(date: LocalDate): Boolean {
         val oldestLoaded = allBrowsableDates.lastOrNull() ?: anchorDate
-        when {
+        return when {
             !date.isBefore(oldestLoaded) -> {
                 // Inside the loaded span but not a page: a day the service
                 // never published.
                 _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.error_no_artwork_for_date)))
+                false
             }
 
             ChronoUnit.DAYS.between(date, oldestLoaded) > maxJumpExpansionDays ||
                 ChronoUnit.DAYS.between(date, anchorDate) > MAX_BROWSE_DEPTH_DAYS -> {
                 _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.error_archive_jump_too_far)))
+                false
             }
 
             else -> appendAndSelectJumpTarget(date, oldestLoaded)
         }
     }
 
-    private suspend fun appendAndSelectJumpTarget(date: LocalDate, oldestLoaded: LocalDate) {
+    private suspend fun appendAndSelectJumpTarget(date: LocalDate, oldestLoaded: LocalDate): Boolean {
         val appended = try {
             archiveIndex.publishedBetween(from = date, until = oldestLoaded)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             emitError(e, R.string.error_refresh)
-            return
+            return false
         }
 
-        if (date !in appended) {
+        return if (date !in appended) {
             _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.error_no_artwork_for_date)))
-            return
+            false
+        } else {
+            // Counted from the oldest page as it is now: a rebase while the
+            // read was in flight may have moved it (see newestBeforeLoaded).
+            val oldestNow = allBrowsableDates.lastOrNull() ?: anchorDate
+            allBrowsableDates += appended.filter { it.isBefore(oldestNow) }
+            selectAppendedJumpTarget(date)
         }
+    }
 
-        // Counted from the oldest page as it is now: a rebase while the
-        // read was in flight may have moved it (see newestBeforeLoaded).
-        val oldestNow = allBrowsableDates.lastOrNull() ?: anchorDate
-        allBrowsableDates += appended.filter { it.isBefore(oldestNow) }
-        leaveFavoritesFilterUnlessFavorite(date)
+    private fun selectAppendedJumpTarget(date: LocalDate): Boolean {
+        val previousPage = _uiState.value.visiblePageIndex()
+        val leftFavorites = leaveFavoritesFilterUnlessFavorite(date)
 
         val cached = metadataByDate[date]
-        _uiState.update {
+        val updated = _uiState.updateAndGet {
             it.copy(
                 availableDates = if (it.showFavoritesOnly) it.availableDates else allBrowsableDates,
                 visibleDate = date,
@@ -870,6 +877,7 @@ class BauhausViewModel(
         if (cached == null) {
             loadMetadataForDate(date)
         }
+        return leftFavorites && updated.visiblePageIndex() == previousPage
     }
 
     /** Persists the selected wallpaper target (home, lock, or both). */
