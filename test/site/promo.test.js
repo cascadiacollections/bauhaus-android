@@ -144,6 +144,13 @@ test("Cyber Monday and the days around it are inside the window", () => {
   assert.equal(outside.inWindow, false);
 });
 
+test("a leading question mark in the parameter name does not enable preview", () => {
+  const decision = promo.decide({ now: atLosAngeles(PROMO.endExclusive), search: "??promo=bf2026" });
+  assert.equal(decision.preview, false);
+  assert.equal(decision.showBanner, false);
+  assert.equal(decision.showSection, false);
+});
+
 test("preview shows the promo outside the window and ignores other values", () => {
   const preview = promo.decide({
     now: atLosAngeles("2026-01-15T12:00:00"),

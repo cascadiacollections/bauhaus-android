@@ -78,9 +78,7 @@ function zoneOffsetMs(utcMs, timeZone) {
 }
 
 function isPreview(search) {
-  var query = search || "";
-  if (query.charAt(0) === "?") query = query.slice(1);
-  return new URLSearchParams(query).get(PROMO.previewParam) === PROMO.previewValue;
+  return new URLSearchParams(search || "").get(PROMO.previewParam) === PROMO.previewValue;
 }
 
 function decide(options) {
