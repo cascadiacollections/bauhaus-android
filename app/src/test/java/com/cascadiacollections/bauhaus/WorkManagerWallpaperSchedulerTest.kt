@@ -167,6 +167,20 @@ class WorkManagerWallpaperSchedulerTest {
     }
 
     @Test
+    fun `re-phasing right at 04-30 UTC schedules tomorrow's run instead of firing immediately`() {
+        scheduler.scheduleDaily()
+        val drifted = dailyWork().single().id
+
+        // The catch-up is scheduled for exact 04:30 UTC; re-phasing at that instant
+        // must push the daily job to tomorrow instead of starting a duplicate run now.
+        schedulerAt(Instant.parse("2026-12-06T04:30:00Z")).rephaseDaily()
+
+        val rephased = dailyWork().single()
+        assertThat(rephased.id).isNotEqualTo(drifted)
+        assertThat(rephased.initialDelayMillis).isEqualTo(Duration.ofDays(1).toMillis())
+    }
+
+    @Test
     fun `turning daily updates off also cancels a pending catch-up`() {
         scheduler.scheduleDaily()
         scheduler.scheduleCatchUp(Duration.ofMinutes(150), rephase = true)
