@@ -3,16 +3,21 @@ package com.cascadiacollections.bauhaus.ui
 import android.app.Application
 import androidx.lifecycle.SavedStateHandle
 import assertk.assertThat
+import assertk.assertions.contains
 import assertk.assertions.containsExactly
 import assertk.assertions.isEqualTo
 import assertk.assertions.isFalse
 import assertk.assertions.isTrue
+import com.cascadiacollections.bauhaus.R
 import com.cascadiacollections.bauhaus.data.ArtworkMetadata
+import com.cascadiacollections.bauhaus.data.BauhausHttpException
+import com.cascadiacollections.bauhaus.data.ServiceHealth
 import com.cascadiacollections.bauhaus.data.serviceToday
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -187,5 +192,48 @@ class BauhausViewModelRebaseRaceTest {
         assertThat(state.metadata?.title).isEqualTo("Initial Day")
         assertThat(state.isMetadataLoading).isFalse()
         assertThat(state.metadataLoadFailed).isFalse()
+    }
+
+    @Test
+    fun `a stale health report does not regress an already confirmed latest date`() = runTest {
+        val confirmedDay = serviceToday()
+        val olderStaleDay = confirmedDay.minusDays(2)
+        val api = FakeBauhausApi().apply {
+            metadataToReturn = ArtworkMetadata(
+                title = "Confirmed Today",
+                artist = "Klee",
+                publishedDateRaw = confirmedDay.toString()
+            )
+        }
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            FakeSettingsRepository(RuntimeEnvironment.getApplication()),
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle()
+        )
+        assertThat(vm.uiState.value.latestDateStatus).isEqualTo(LatestDateStatus.CONFIRMED)
+        assertThat(vm.uiState.value.latestDate).isEqualTo(confirmedDay)
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(confirmedDay)
+
+        val events = mutableListOf<SnackbarEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.snackbarEvent.collect { events.add(it) }
+        }
+
+        // A later refresh hits a 404 while /api/health reports an older stale date.
+        api.todayMetadataError = BauhausHttpException(404, "/api/today.json")
+        api.healthToReturn = ServiceHealth(
+            status = ServiceHealth.STATUS_STALE,
+            date = olderStaleDay.toString(),
+            staleDays = 2
+        )
+        vm.refresh()
+
+        val expected = RuntimeEnvironment.getApplication().getString(R.string.error_service_stale)
+        assertThat(events.map { it.message }).containsExactly(expected)
+        assertThat(vm.uiState.value.latestDate).isEqualTo(confirmedDay)
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(confirmedDay)
+        assertThat(vm.uiState.value.availableDates).contains(confirmedDay)
     }
 }

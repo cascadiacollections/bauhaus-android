@@ -1464,7 +1464,12 @@ class BauhausViewModel(
         }
         if (health.isCurrent) return false
 
-        health.latestDate?.let { rebaseToLatest(it) }
+        health.latestDate?.let { latest ->
+            val confirmed = _uiState.value.latestDateStatus == LatestDateStatus.CONFIRMED
+            if (!confirmed || latest.isAfter(anchorDate)) {
+                rebaseToLatest(latest)
+            }
+        }
         _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.error_service_stale)))
         return true
     }
