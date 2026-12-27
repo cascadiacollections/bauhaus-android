@@ -337,6 +337,13 @@ test("mount survives localStorage being blocked", () => {
   assert.equal(doc.section.hidden, false);
 });
 
+test("UTC conversion preserves four-digit years below 0100", () => {
+  for (const year of ["0000", "0099"]) {
+    const local = year + "-06-01T12:00:00";
+    assert.equal(new Date(promo.zonedTimeToUtc(local, "UTC")).toISOString(), local + ".000Z");
+  }
+});
+
 test("rejects a local time that is not second precision", () => {
   assert.throws(() => promo.zonedTimeToUtc("2026-11-27", PROMO.timeZone), /YYYY-MM-DDTHH:mm:ss/);
 });

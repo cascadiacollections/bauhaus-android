@@ -33,6 +33,13 @@ var PROMO = {
 
 var LOCAL_TIME = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})$/;
 
+function utcMillis(year, monthIndex, day, hour, minute, second) {
+  // Date.UTC maps years 0 through 99 to 1900 through 1999.
+  var date = new Date(0);
+  date.setUTCFullYear(year, monthIndex, day);
+  return date.setUTCHours(hour, minute, second, 0);
+}
+
 function zonedTimeToUtc(isoLocal, timeZone) {
   var match = LOCAL_TIME.exec(isoLocal);
   if (!match) {
@@ -44,7 +51,7 @@ function zonedTimeToUtc(isoLocal, timeZone) {
   var hour = Number(match[4]);
   var minute = Number(match[5]);
   var second = Number(match[6]);
-  var guess = Date.UTC(year, month - 1, day, hour, minute, second);
+  var guess = utcMillis(year, month - 1, day, hour, minute, second);
   // Second pass picks up a DST offset that differs from the UTC guess.
   var utc = guess - zoneOffsetMs(guess, timeZone);
   return guess - zoneOffsetMs(utc, timeZone);
@@ -55,6 +62,7 @@ function zoneOffsetMs(utcMs, timeZone) {
     timeZone: timeZone,
     hourCycle: "h23",
     year: "numeric",
+    era: "short",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -69,11 +77,13 @@ function zoneOffsetMs(utcMs, timeZone) {
   }
   var hour = Number(bag.hour);
   var year = Number(bag.year);
+  // Intl reports ISO year zero as 1 BC.
+  if (bag.era === "BC") year = 1 - year;
   var month = Number(bag.month);
   var day = Number(bag.day);
   // Intl h24 represents hour zero as 24 on the same calendar date.
   if (hour === 24) hour = 0;
-  var asUtc = Date.UTC(year, month - 1, day, hour, Number(bag.minute), Number(bag.second));
+  var asUtc = utcMillis(year, month - 1, day, hour, Number(bag.minute), Number(bag.second));
   return asUtc - utcMs;
 }
 
