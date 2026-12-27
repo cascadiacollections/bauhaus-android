@@ -164,4 +164,38 @@ class BauhausViewModelRestoreFavoritesTest {
         assertThat(vm.uiState.value.visibleDate).isEqualTo(today)
         assertThat(vm.uiState.value.availableDates).containsExactly(today, today.minusDays(1))
     }
+
+    @Test
+    fun `jumping out of favorites onto an unloaded day at the same page index appends an older day`() = runTest {
+        val today = serviceToday()
+        val olderFavorite = today.minusDays(10)
+        val unloadedTarget = today.minusDays(1)
+        val settings = FakeSettingsRepository(RuntimeEnvironment.getApplication()).apply {
+            toggleFavorite(today.toString())
+            toggleFavorite(olderFavorite.toString())
+        }
+        val api = FakeBauhausApi()
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            settings,
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to olderFavorite.toString(),
+                    "oldest_browsed_date" to today.toString(),
+                    "show_favorites_only" to true
+                )
+            )
+        )
+        assertThat(vm.uiState.value.showFavoritesOnly).isTrue()
+        assertThat(vm.uiState.value.availableDates).containsExactly(today, olderFavorite)
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(olderFavorite)
+
+        vm.jumpToDate(unloadedTarget)
+
+        assertThat(vm.uiState.value.showFavoritesOnly).isFalse()
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(unloadedTarget)
+        assertThat(vm.uiState.value.availableDates).containsExactly(today, unloadedTarget, today.minusDays(2))
+    }
 }
