@@ -855,7 +855,16 @@ class BauhausViewModel(
             // read was in flight may have moved it (see newestBeforeLoaded).
             val oldestNow = allBrowsableDates.lastOrNull() ?: anchorDate
             allBrowsableDates += appended.filter { it.isBefore(oldestNow) }
-            selectAppendedJumpTarget(date)
+            // A backward rebase while the read was in flight can move oldestNow
+            // past the target; selecting it would leave visibleDate outside availableDates.
+            if (date !in allBrowsableDates) {
+                if (!date.isAfter(anchorDate)) {
+                    _snackbarEvent.tryEmit(SnackbarEvent(getString(R.string.error_no_artwork_for_date)))
+                }
+                false
+            } else {
+                selectAppendedJumpTarget(date)
+            }
         }
     }
 

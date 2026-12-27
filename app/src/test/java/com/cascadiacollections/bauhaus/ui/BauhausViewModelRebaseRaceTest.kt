@@ -119,6 +119,25 @@ class BauhausViewModelRebaseRaceTest {
     }
 
     @Test
+    fun `a jump in flight when the newest day moves back past the target keeps visible date in the pager`() {
+        val stalePublished = clockDay.minusDays(2)
+        val target = clockDay.minusDays(1)
+        fakeApi.metadataToReturn = ArtworkMetadata(
+            title = "Stale",
+            publishedDateRaw = stalePublished.toString()
+        )
+
+        viewModel.jumpToDate(target)
+        metadataGate.complete(Unit)
+        archiveGate.complete(Unit)
+
+        val state = viewModel.uiState.value
+        assertThat(state.latestDate).isEqualTo(stalePublished)
+        assertThat(state.availableDates).contains(state.visibleDate)
+        assertThat(state.visibleDate).isEqualTo(stalePublished)
+    }
+
+    @Test
     fun `startup rebase while filtering a single favorite matching the initial day keeps the favorites pager`() =
         runTest {
             val newerDay = clockDay.plusDays(1)
