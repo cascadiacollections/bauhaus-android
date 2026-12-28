@@ -805,7 +805,11 @@ class BauhausViewModel(
         viewModelScope.launch {
             var requestOlder = false
             archiveMutex.withLock {
-                requestOlder = if (date in allBrowsableDates) {
+                val state = _uiState.value
+                val inFavoritesPager = state.showFavoritesOnly &&
+                    date in state.favoriteDates &&
+                    date in state.availableDates
+                requestOlder = if (date in allBrowsableDates || inFavoritesPager) {
                     jumpToLoadedDate(date)
                 } else {
                     jumpToUnloadedDate(date)

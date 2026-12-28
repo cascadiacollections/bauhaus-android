@@ -198,4 +198,39 @@ class BauhausViewModelRestoreFavoritesTest {
         assertThat(vm.uiState.value.visibleDate).isEqualTo(unloadedTarget)
         assertThat(vm.uiState.value.availableDates).containsExactly(today, unloadedTarget, today.minusDays(2))
     }
+
+    @Test
+    fun `jumping to a favorited date already in the favorites pager does not query the archive`() = runTest {
+        val today = serviceToday()
+        val olderFavorite = today.minusDays(800)
+        val settings = FakeSettingsRepository(RuntimeEnvironment.getApplication()).apply {
+            toggleFavorite(today.toString())
+            toggleFavorite(olderFavorite.toString())
+        }
+        val api = FakeBauhausApi().apply {
+            dateMetadata[olderFavorite] = ArtworkMetadata(title = "Old Favorite", artist = "Paul Klee")
+        }
+        val vm = BauhausViewModel(
+            RuntimeEnvironment.getApplication(),
+            settings,
+            api,
+            FakeWallpaperScheduler(),
+            SavedStateHandle(
+                mapOf(
+                    "visible_date" to today.toString(),
+                    "oldest_browsed_date" to today.toString(),
+                    "show_favorites_only" to true
+                )
+            )
+        )
+        assertThat(vm.uiState.value.showFavoritesOnly).isTrue()
+        assertThat(vm.uiState.value.availableDates).containsExactly(today, olderFavorite)
+
+        vm.jumpToDate(olderFavorite)
+
+        assertThat(vm.uiState.value.showFavoritesOnly).isTrue()
+        assertThat(vm.uiState.value.visibleDate).isEqualTo(olderFavorite)
+        assertThat(vm.uiState.value.metadata?.title).isEqualTo("Old Favorite")
+        assertThat(api.archiveRequests).isEqualTo(emptyList())
+    }
 }
