@@ -80,12 +80,16 @@ internal object WidgetImageStore {
                     // one, never a half-written file.
                     val target = file(context)
                     val temp = File(target.parentFile, "$FILE_NAME.tmp")
-                    temp.outputStream().use { out ->
-                        scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, QUALITY, out)
-                    }
-                    if (!temp.renameTo(target)) {
-                        temp.delete()
-                        error("could not replace $FILE_NAME")
+                    var replaced = false
+                    try {
+                        val compressed = temp.outputStream().use { out ->
+                            scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, QUALITY, out)
+                        }
+                        if (!compressed) error("could not compress $FILE_NAME")
+                        if (!temp.renameTo(target)) error("could not replace $FILE_NAME")
+                        replaced = true
+                    } finally {
+                        if (!replaced) temp.delete()
                     }
                 } finally {
                     if (scaled !== bitmap) scaled.recycle()

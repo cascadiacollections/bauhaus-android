@@ -8,6 +8,8 @@ import assertk.assertions.isFalse
 import assertk.assertions.isNotNull
 import assertk.assertions.isNull
 import assertk.assertions.isTrue
+import io.mockk.every
+import io.mockk.spyk
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -84,6 +86,44 @@ class WidgetImageStoreTest {
     fun `no temporary file survives a write`() = runTest {
         WidgetImageStore.write(context, bitmap(64, 64))
 
+        val leftovers = context.cacheDir.listFiles().orEmpty().filter(File::isFile)
+        assertThat(
+            leftovers.none { it.name.endsWith(".tmp") },
+            name = "unexpected leftovers: ${leftovers.map(File::getName)}"
+        ).isTrue()
+    }
+
+    @Test
+    fun `compress returning false preserves existing artwork and deletes temp file`() = runTest {
+        WidgetImageStore.write(context, bitmap(800, 600))
+        val failing = spyk(bitmap(400, 400))
+        every { failing.compress(any(), any(), any()) } returns false
+
+        WidgetImageStore.write(context, failing)
+
+        val stored = WidgetImageStore.read(context)
+        assertThat(stored).isNotNull()
+        assertThat(stored!!.width).isEqualTo(800)
+        assertThat(stored.height).isEqualTo(600)
+        val leftovers = context.cacheDir.listFiles().orEmpty().filter(File::isFile)
+        assertThat(
+            leftovers.none { it.name.endsWith(".tmp") },
+            name = "unexpected leftovers: ${leftovers.map(File::getName)}"
+        ).isTrue()
+    }
+
+    @Test
+    fun `compress throwing preserves existing artwork and deletes temp file`() = runTest {
+        WidgetImageStore.write(context, bitmap(800, 600))
+        val failing = spyk(bitmap(400, 400))
+        every { failing.compress(any(), any(), any()) } throws IllegalStateException("disk full")
+
+        WidgetImageStore.write(context, failing)
+
+        val stored = WidgetImageStore.read(context)
+        assertThat(stored).isNotNull()
+        assertThat(stored!!.width).isEqualTo(800)
+        assertThat(stored.height).isEqualTo(600)
         val leftovers = context.cacheDir.listFiles().orEmpty().filter(File::isFile)
         assertThat(
             leftovers.none { it.name.endsWith(".tmp") },
