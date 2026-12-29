@@ -52,6 +52,10 @@ function zonedTimeToUtc(isoLocal, timeZone) {
   var minute = Number(match[5]);
   var second = Number(match[6]);
   var guess = utcMillis(year, month - 1, day, hour, minute, second);
+  // Date normalizes out-of-range fields, which would silently move the campaign.
+  if (new Date(guess).toISOString() !== isoLocal + ".000Z") {
+    throw new RangeError("Invalid local time " + isoLocal);
+  }
   // Second pass picks up a DST offset that differs from the UTC guess.
   var utc = guess - zoneOffsetMs(guess, timeZone);
   return guess - zoneOffsetMs(utc, timeZone);
