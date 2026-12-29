@@ -10,6 +10,8 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -61,6 +63,12 @@ internal object WidgetImageStore {
 
     private const val QUALITY = 90
 
+    /**
+     * Serializes writers so concurrent calls (the daily worker and in-app
+     * "Set Now") never truncate, rename, or delete each other's temp file.
+     */
+    private val writeMutex = Mutex()
+
     private fun file(context: Context) = File(context.cacheDir, FILE_NAME)
 
     /**
@@ -72,37 +80,43 @@ internal object WidgetImageStore {
      */
     suspend fun write(context: Context, bitmap: Bitmap) {
         withContext(Dispatchers.IO) {
-            try {
-                val scaled = bitmap.downsampledForWidget()
+            writeMutex.withLock {
                 try {
-                    // Written to a temporary file and renamed, so a widget
-                    // reading concurrently sees either the old image or the new
-                    // one, never a half-written file.
-                    val target = file(context)
-                    val temp = File(target.parentFile, "$FILE_NAME.tmp")
-                    var replaced = false
-                    try {
-                        val compressed = temp.outputStream().use { out ->
-                            scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, QUALITY, out)
-                        }
-                        if (!compressed) error("could not compress $FILE_NAME")
-                        if (!temp.renameTo(target)) error("could not replace $FILE_NAME")
-                        replaced = true
-                    } finally {
-                        if (!replaced) temp.delete()
-                    }
-                } finally {
-                    if (scaled !== bitmap) scaled.recycle()
+                    writeBitmap(context, bitmap)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLogger.warn(
+                        TAG,
+                        AppLogger.Event("widget_image_write_failure"),
+                        "Could not store widget artwork: ${e.message}"
+                    )
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                AppLogger.warn(
-                    TAG,
-                    AppLogger.Event("widget_image_write_failure"),
-                    "Could not store widget artwork: ${e.message}"
-                )
             }
+        }
+    }
+
+    private fun writeBitmap(context: Context, bitmap: Bitmap) {
+        val scaled = bitmap.downsampledForWidget()
+        try {
+            // Written to a temporary file and renamed, so a widget
+            // reading concurrently sees either the old image or the new
+            // one, never a half-written file.
+            val target = file(context)
+            val temp = File(target.parentFile, "$FILE_NAME.tmp")
+            var replaced = false
+            try {
+                val compressed = temp.outputStream().use { out ->
+                    scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, QUALITY, out)
+                }
+                if (!compressed) error("could not compress $FILE_NAME")
+                if (!temp.renameTo(target)) error("could not replace $FILE_NAME")
+                replaced = true
+            } finally {
+                if (!replaced) temp.delete()
+            }
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
         }
     }
 

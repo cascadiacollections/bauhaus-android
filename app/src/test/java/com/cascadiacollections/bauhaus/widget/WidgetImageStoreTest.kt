@@ -11,6 +11,10 @@ import assertk.assertions.isTrue
 import io.mockk.every
 import io.mockk.spyk
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Test
@@ -124,6 +128,48 @@ class WidgetImageStoreTest {
         assertThat(stored).isNotNull()
         assertThat(stored!!.width).isEqualTo(800)
         assertThat(stored.height).isEqualTo(600)
+        val leftovers = context.cacheDir.listFiles().orEmpty().filter(File::isFile)
+        assertThat(
+            leftovers.none { it.name.endsWith(".tmp") },
+            name = "unexpected leftovers: ${leftovers.map(File::getName)}"
+        ).isTrue()
+    }
+
+    @Test
+    fun `concurrent failing write does not delete an in-flight write's temp file`() = runTest {
+        WidgetImageStore.write(context, bitmap(64, 64))
+        val firstEntered = CountDownLatch(1)
+        val allowFirstToFinish = CountDownLatch(1)
+        val secondEntered = CountDownLatch(1)
+
+        val first = spyk(bitmap(800, 600))
+        every { first.compress(any(), any(), any()) } answers {
+            firstEntered.countDown()
+            allowFirstToFinish.await(5, TimeUnit.SECONDS)
+            callOriginal()
+        }
+        val second = spyk(bitmap(400, 400))
+        every { second.compress(any(), any(), any()) } answers {
+            secondEntered.countDown()
+            false
+        }
+
+        val firstJob = launch(Dispatchers.IO) { WidgetImageStore.write(context, first) }
+        assertThat(firstEntered.await(5, TimeUnit.SECONDS)).isTrue()
+
+        val secondJob = launch(Dispatchers.IO) { WidgetImageStore.write(context, second) }
+        // On unfixed code, second enters compress immediately and unlinks the shared temp file.
+        val overlapped = secondEntered.await(300, TimeUnit.MILLISECONDS)
+        if (overlapped) secondJob.join()
+        allowFirstToFinish.countDown()
+        firstJob.join()
+        secondJob.join()
+
+        val stored = WidgetImageStore.read(context)
+        assertThat(stored).isNotNull()
+        assertThat(stored!!.width).isEqualTo(800)
+        assertThat(stored.height).isEqualTo(600)
+        assertThat(secondEntered.count).isEqualTo(0L)
         val leftovers = context.cacheDir.listFiles().orEmpty().filter(File::isFile)
         assertThat(
             leftovers.none { it.name.endsWith(".tmp") },
