@@ -154,17 +154,24 @@ function applyVisibility(doc, decision) {
 }
 
 function mount(doc, view, now) {
-  var bind = function () {
+  var dismissedHere = false;
+  var refresh = function () {
     var decision = decide({
       now: now == null ? new Date() : now,
       search: (view.location && view.location.search) || "",
       dismissed: readDismissed(storageOf(view)),
     });
-    var banner = applyVisibility(doc, decision);
+    // A cached page is the same visit, even if storage was unavailable.
+    if (dismissedHere) decision.showBanner = false;
+    return applyVisibility(doc, decision);
+  };
+  var bind = function () {
+    var banner = refresh();
     if (!banner) return;
     var button = banner.querySelector("[data-promo-dismiss]");
     if (!button) return;
     var dismiss = function () {
+      dismissedHere = true;
       writeDismissed(storageOf(view));
       banner.hidden = true;
       var brand = doc.querySelector(".brand");
@@ -182,6 +189,11 @@ function mount(doc, view, now) {
 
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", bind);
   else bind();
+  if (typeof view.addEventListener === "function") {
+    view.addEventListener("pageshow", function (event) {
+      if (event.persisted) refresh();
+    });
+  }
 }
 
 var api = {
