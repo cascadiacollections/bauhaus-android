@@ -52,7 +52,7 @@ class BauhausApplication :
     override fun onCreate() {
         super.onCreate()
         if (BuildConfig.DEBUG) {
-            runCatching {
+            val _ = runCatching {
                 val watcherClass = Class.forName("leakcanary.AppWatcher")
                 val configClass = Class.forName("leakcanary.AppWatcher\$Config")
                 val config = watcherClass.getMethod("getConfig").invoke(null)

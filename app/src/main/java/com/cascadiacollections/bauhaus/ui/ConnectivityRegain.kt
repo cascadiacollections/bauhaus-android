@@ -47,7 +47,7 @@ class ConnectivityRegain(private val connectivityManager: ConnectivityManager?, 
     }
 
     override fun onStop(owner: LifecycleOwner) {
-        callback?.let { registered ->
+        val _ = callback?.let { registered ->
             runCatching {
                 connectivityManager?.unregisterNetworkCallback(registered)
             }
