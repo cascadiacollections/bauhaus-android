@@ -82,27 +82,32 @@ class ArchiveIndex(
      * restarts the read from there.
      */
     private suspend fun readDownTo(until: LocalDate, satisfied: () -> Boolean) {
-        var top = readFrom
+        val top = readFrom
         if (top == null || until.isAfter(top)) {
+            // Fetch before clearing so a failed restart keeps the cached pages.
+            val page = fetchPage(until)
             known.clear()
-            top = until
             readFrom = until
             exhausted = false
+            recordPage(page, before = until)
         }
         while (!exhausted && !satisfied()) {
             // Continue below what has been read, so the span stays gap-free even
             // when an earlier read failed part-way.
-            val before = known.lastOrNull() ?: top
-            val page = fetchPage(before)
-            anyPageRead = true
-            page.archiveStart(today())?.let { start ->
-                reportedStart = start
-                onStartReported(start)
-            }
-            val dates = page.publishedDates.filter { it.isBefore(before) }
-            known += dates
-            // An empty page with a `next` link would otherwise loop forever.
-            if (!page.hasMore || dates.isEmpty()) exhausted = true
+            val before = known.lastOrNull() ?: readFrom ?: until
+            recordPage(fetchPage(before), before = before)
         }
+    }
+
+    private fun recordPage(page: ArchiveIndexPage, before: LocalDate) {
+        anyPageRead = true
+        page.archiveStart(today())?.let { start ->
+            reportedStart = start
+            onStartReported(start)
+        }
+        val dates = page.publishedDates.filter { it.isBefore(before) }
+        known += dates
+        // An empty page with a `next` link would otherwise loop forever.
+        if (!page.hasMore || dates.isEmpty()) exhausted = true
     }
 }
