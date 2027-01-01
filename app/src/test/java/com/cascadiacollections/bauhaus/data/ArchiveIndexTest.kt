@@ -114,6 +114,21 @@ class ArchiveIndexTest {
     }
 
     @Test
+    fun `a failed restart from a newer date keeps previously cached pages`() = runTest {
+        val archive = FakeArchive(published, pageSize = 100)
+        val index = ArchiveIndex(archive::page)
+        assertThat(index.newestBefore(oct4)).isEqualTo(LocalDate.of(2026, 10, 3))
+
+        val oct5 = LocalDate.of(2026, 10, 5)
+        archive.failNext = true
+        assertFailure { index.publishedBetween(from = oct4, until = oct5) }
+            .isInstanceOf<BauhausNetworkException>()
+
+        assertThat(index.newestBefore(LocalDate.of(2026, 10, 3))).isEqualTo(LocalDate.of(2026, 10, 1))
+        assertThat(archive.requests).containsExactly(oct4, oct5)
+    }
+
+    @Test
     fun `a page with a next link but no dates does not loop forever`() = runTest {
         val index = ArchiveIndex(fetchPage = { ArchiveIndexPage(dates = emptyList(), next = "/api/archive?before=x") })
 

@@ -10,6 +10,7 @@ import com.cascadiacollections.bauhaus.expectedNewestPublishedDay
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +54,7 @@ class WallpaperTileService : TileService() {
                 (application as AppContainerProvider).container
                     .settingsRepository.lastUpdated.first()
             }.getOrElse { e ->
+                if (e is CancellationException) throw e
                 AppLogger.warn(
                     TAG,
                     AppLogger.Event("tile_state_read_failure"),
