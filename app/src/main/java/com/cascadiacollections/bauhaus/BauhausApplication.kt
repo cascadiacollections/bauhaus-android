@@ -2,6 +2,7 @@ package com.cascadiacollections.bauhaus
 
 import android.app.Application
 import android.os.StrictMode
+import android.util.Log
 import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
@@ -52,7 +53,7 @@ class BauhausApplication :
     override fun onCreate() {
         super.onCreate()
         if (BuildConfig.DEBUG) {
-            val _ = runCatching {
+            runCatching {
                 val watcherClass = Class.forName("leakcanary.AppWatcher")
                 val configClass = Class.forName("leakcanary.AppWatcher\$Config")
                 val config = watcherClass.getMethod("getConfig").invoke(null)
@@ -75,6 +76,9 @@ class BauhausApplication :
                     true
                 )
                 watcherClass.getMethod("setConfig", configClass).invoke(null, customConfig)
+            }.onFailure {
+                // LeakCanary AppWatcher is optional; reflection can fail if it is not on the debug classpath.
+                Log.w(TAG, "LeakCanary AppWatcher not installed", it)
             }
             StrictMode.setThreadPolicy(
                 StrictMode.ThreadPolicy.Builder()
