@@ -348,6 +348,19 @@ test("rejects a nonexistent leap day instead of moving the promo to March", () =
   assert.throws(() => promo.zonedTimeToUtc("2026-02-29T12:00:00", "UTC"), RangeError);
 });
 
+test("rejects a Pacific wall time skipped by the spring DST transition", () => {
+  const zone = "America/Los_Angeles";
+  assert.throws(() => promo.zonedTimeToUtc("2026-03-08T02:30:00", zone), RangeError);
+  assert.equal(
+    promo.zonedTimeToUtc("2026-03-08T01:59:59", zone),
+    Date.parse("2026-03-08T09:59:59Z")
+  );
+  assert.equal(
+    promo.zonedTimeToUtc("2026-03-08T03:00:00", zone),
+    Date.parse("2026-03-08T10:00:00Z")
+  );
+});
+
 test("rejects a local time that is not second precision", () => {
   assert.throws(() => promo.zonedTimeToUtc("2026-11-27", PROMO.timeZone), /YYYY-MM-DDTHH:mm:ss/);
 });

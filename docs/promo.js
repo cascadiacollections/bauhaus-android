@@ -58,7 +58,12 @@ function zonedTimeToUtc(isoLocal, timeZone) {
   }
   // Second pass picks up a DST offset that differs from the UTC guess.
   var utc = guess - zoneOffsetMs(guess, timeZone);
-  return guess - zoneOffsetMs(utc, timeZone);
+  utc = guess - zoneOffsetMs(utc, timeZone);
+  // A wall time skipped by a clock change cannot round-trip.
+  if (utc + zoneOffsetMs(utc, timeZone) !== guess) {
+    throw new RangeError("Invalid local time " + isoLocal + " in " + timeZone);
+  }
+  return utc;
 }
 
 function zoneOffsetMs(utcMs, timeZone) {
