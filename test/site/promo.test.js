@@ -28,6 +28,15 @@ function memoryStorage(initial) {
   };
 }
 
+function fakeView(options = {}) {
+  const listeners = {};
+  return {
+    ...options,
+    listeners,
+    addEventListener(type, fn) { listeners[type] = fn; },
+  };
+}
+
 function fakeDocument() {
   const listeners = {};
   const button = { listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; } };
@@ -305,6 +314,41 @@ test("a page that finishes loading at the exclusive end keeps the promo hidden",
   doc.listeners.DOMContentLoaded();
   assert.equal(doc.banner.hidden, true);
   assert.equal(doc.section.hidden, true);
+});
+
+test("a restored history entry uses the current promo window", (t) => {
+  const doc = fakeDocument();
+  const view = fakeView();
+  const start = atLosAngeles(PROMO.start).getTime();
+  const end = atLosAngeles(PROMO.endExclusive).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now: start - 1 });
+  promo.mount(doc, view);
+  const pageshow = view.listeners.pageshow || (() => {});
+
+  t.mock.timers.setTime(start);
+  pageshow({ persisted: false });
+  assert.equal(doc.section.hidden, true);
+  pageshow({ persisted: true });
+  assert.equal(doc.section.hidden, false);
+  assert.equal(doc.banner.hidden, false);
+
+  t.mock.timers.setTime(end);
+  pageshow({ persisted: true });
+  assert.equal(doc.section.hidden, true);
+  assert.equal(doc.banner.hidden, true);
+});
+
+test("restoring a preview keeps its banner dismissed when storage is blocked", () => {
+  const doc = fakeDocument();
+  const view = fakeView({ location: { search: "?promo=bf2026" } });
+  Object.defineProperty(view, "localStorage", { get() { throw new Error("blocked"); } });
+  promo.mount(doc, view, atLosAngeles("2026-03-01T12:00:00"));
+  assert.equal(doc.banner.hidden, false);
+  doc.button.listeners.click();
+
+  view.listeners.pageshow({ persisted: true });
+  assert.equal(doc.banner.hidden, true);
+  assert.equal(doc.section.hidden, false);
 });
 
 test("dismiss is bound after DOMContentLoaded while the document is loading", () => {
