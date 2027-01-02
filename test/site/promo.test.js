@@ -316,6 +316,35 @@ test("a page that finishes loading at the exclusive end keeps the promo hidden",
   assert.equal(doc.section.hidden, true);
 });
 
+test("a page left open refreshes at both promo boundaries", (t) => {
+  const doc = fakeDocument();
+  const start = atLosAngeles(PROMO.start).getTime();
+  const end = atLosAngeles(PROMO.endExclusive).getTime();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start - 1 });
+  promo.mount(doc, fakeView({ setTimeout, clearTimeout }));
+  assert.equal(doc.banner.hidden, true);
+  assert.equal(doc.section.hidden, true);
+
+  t.mock.timers.tick(1);
+  assert.equal(doc.banner.hidden, false);
+  assert.equal(doc.section.hidden, false);
+
+  t.mock.timers.tick(end - start - 1);
+  assert.equal(doc.section.hidden, false);
+  t.mock.timers.tick(1);
+  assert.equal(doc.banner.hidden, true);
+  assert.equal(doc.section.hidden, true);
+});
+
+test("a distant promo start stays within the browser timeout limit", (t) => {
+  const start = atLosAngeles(PROMO.start).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now: start - 30 * 86400000 });
+  const setTimeout = t.mock.fn();
+  promo.mount(fakeDocument(), fakeView({ setTimeout, clearTimeout() {} }));
+  assert.equal(setTimeout.mock.callCount(), 1);
+  assert.equal(setTimeout.mock.calls[0].arguments[1], 2147483647);
+});
+
 test("a restored history entry uses the current promo window", (t) => {
   const doc = fakeDocument();
   const view = fakeView();
