@@ -338,6 +338,34 @@ test("a restored history entry uses the current promo window", (t) => {
   assert.equal(doc.banner.hidden, true);
 });
 
+test("returning to a background tab refreshes the promo window", (t) => {
+  const doc = fakeDocument();
+  doc.visibilityState = "visible";
+  const start = atLosAngeles(PROMO.start).getTime();
+  const end = atLosAngeles(PROMO.endExclusive).getTime();
+  t.mock.timers.enable({ apis: ["Date"], now: start - 1 });
+  promo.mount(doc, fakeView());
+  const visibilityChange = doc.listeners.visibilitychange || (() => {});
+  assert.equal(doc.banner.hidden, true);
+  assert.equal(doc.section.hidden, true);
+
+  doc.visibilityState = "hidden";
+  visibilityChange();
+  t.mock.timers.setTime(start);
+  doc.visibilityState = "visible";
+  visibilityChange();
+  assert.equal(doc.banner.hidden, false);
+  assert.equal(doc.section.hidden, false);
+
+  doc.visibilityState = "hidden";
+  visibilityChange();
+  t.mock.timers.setTime(end);
+  doc.visibilityState = "visible";
+  visibilityChange();
+  assert.equal(doc.banner.hidden, true);
+  assert.equal(doc.section.hidden, true);
+});
+
 test("restoring a preview keeps its banner dismissed when storage is blocked", () => {
   const doc = fakeDocument();
   const view = fakeView({ location: { search: "?promo=bf2026" } });
