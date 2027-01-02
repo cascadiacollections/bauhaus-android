@@ -155,15 +155,28 @@ function applyVisibility(doc, decision) {
 
 function mount(doc, view, now) {
   var dismissedHere = false;
+  var timer = null;
   var refresh = function () {
+    if (timer !== null) {
+      view.clearTimeout(timer);
+      timer = null;
+    }
+    var current = now == null ? new Date() : now;
     var decision = decide({
-      now: now == null ? new Date() : now,
+      now: current,
       search: (view.location && view.location.search) || "",
       dismissed: readDismissed(storageOf(view)),
     });
     // A cached page is the same visit, even if storage was unavailable.
     if (dismissedHere) decision.showBanner = false;
-    return applyVisibility(doc, decision);
+    var banner = applyVisibility(doc, decision);
+    if (now == null && typeof view.setTimeout === "function" && typeof view.clearTimeout === "function") {
+      var boundary = decision.inWindow ? PROMO.endExclusive : PROMO.start;
+      var delay = zonedTimeToUtc(boundary, PROMO.timeZone) - current.getTime();
+      // Browsers limit timer delays to a signed 32-bit integer.
+      if (delay > 0) timer = view.setTimeout(refresh, Math.min(delay, 2147483647));
+    }
+    return banner;
   };
   var bind = function () {
     var banner = refresh();
