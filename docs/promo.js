@@ -167,6 +167,9 @@ function mount(doc, view, now) {
   };
   var bind = function () {
     var banner = refresh();
+    doc.addEventListener("visibilitychange", function () {
+      if (doc.visibilityState === "visible") refresh();
+    });
     if (!banner) return;
     var button = banner.querySelector("[data-promo-dismiss]");
     if (!button) return;
